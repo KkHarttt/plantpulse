@@ -228,13 +228,29 @@ describe('AccessService', () => {
 
     setUser(Role.OPERATOR, 3);
     await expect(service.equipmentScope(12)).resolves.toEqual({
-      issues: { some: { operatorId: 12 } },
+      AND: [{ departmentId: 3 }, { issues: { some: { operatorId: 12 } } }],
     });
 
     setUser(Role.WORKER, 3);
     await expect(service.equipmentScope(12)).rejects.toBeInstanceOf(
       ForbiddenException,
     );
+  });
+
+  it('gives operators without a department an empty equipment scope', async () => {
+    setUser(Role.OPERATOR);
+
+    await expect(service.equipmentScope(12)).resolves.toEqual({
+      id: { in: [] },
+    });
+  });
+
+  it('does not expose foreign equipment through an old assigned issue', async () => {
+    setUser(Role.OPERATOR, 3);
+
+    await expect(service.equipmentScope(12)).resolves.toEqual({
+      AND: [{ departmentId: 3 }, { issues: { some: { operatorId: 12 } } }],
+    });
   });
 
   it('denies analytics to workers and operators', async () => {

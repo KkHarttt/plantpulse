@@ -190,7 +190,14 @@ export class AccessService {
           ? { id: { in: [] } }
           : { departmentId: user.departmentId };
       case Role.OPERATOR:
-        return { issues: { some: { operatorId: user.id } } };
+        return user.departmentId === null
+          ? { id: { in: [] } }
+          : {
+              AND: [
+                { departmentId: user.departmentId },
+                { issues: { some: { operatorId: user.id } } },
+              ],
+            };
       case Role.WORKER:
       default:
         throw new ForbiddenException(
