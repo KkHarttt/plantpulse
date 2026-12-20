@@ -15,11 +15,21 @@ describe('ChecklistsService access control', () => {
   const findTemplateItems = vi.fn();
   const checklistScope = vi.fn();
   const createMany = vi.fn();
+  const userFindFirst = vi.fn();
   const checkValue = vi.fn();
   const issueFindFirst = vi.fn();
   const issueCreate = vi.fn();
   const notificationCreate = vi.fn();
+  const transactionClient = {
+    issue: { create: issueCreate },
+    notification: { create: notificationCreate },
+  };
+  const transaction = vi.fn(
+    (callback: (tx: typeof transactionClient) => Promise<unknown>) =>
+      callback(transactionClient),
+  );
   const prisma = {
+    user: { findFirst: userFindFirst },
     checklist: {
       findFirst,
       findMany: findManyChecklists,
@@ -31,6 +41,7 @@ describe('ChecklistsService access control', () => {
       create: issueCreate,
     },
     notification: { create: notificationCreate },
+    $transaction: transaction,
   } as unknown as PrismaService;
   const accessService = {
     checklistScope,
@@ -52,6 +63,41 @@ describe('ChecklistsService access control', () => {
       templateId: 8,
       departmentId: 3,
       values,
+    };
+  }
+
+  function makeNormCheckChecklist() {
+    return {
+      id: 5,
+      templateId: 8,
+      departmentId: 3,
+      userId: 12,
+      values: [
+        {
+          id: 7,
+          numberValue: 15,
+          templateItem: {
+            templateId: 8,
+            equipmentId: 44,
+            label: 'Pressure',
+          },
+        },
+      ],
+    };
+  }
+
+  function makeWarningResult() {
+    return {
+      checklistValueId: 7,
+      parameter: 'Pressure',
+      value: 15,
+      unit: 'bar',
+      status: 'WARNING' as const,
+      message: 'Value is above the normal range',
+      min: 0,
+      max: 10,
+      warnMin: null,
+      warnMax: null,
     };
   }
 
@@ -80,10 +126,12 @@ describe('ChecklistsService access control', () => {
     findTemplateItems.mockReset().mockResolvedValue([]);
     checklistScope.mockReset();
     createMany.mockReset();
+    userFindFirst.mockReset();
     checkValue.mockReset();
     issueFindFirst.mockReset();
     issueCreate.mockReset();
     notificationCreate.mockReset();
+    transaction.mockClear();
     checklistScope.mockResolvedValue({ userId: 12 });
   });
 
@@ -775,7 +823,7 @@ describe('ChecklistsService access control', () => {
     expect(notificationCreate).not.toHaveBeenCalled();
   });
 
-  it('revokes an operator checklist when its issue is reassigned', async () => {
+  it('limits operator checklist reads to same-department assigned issues', async () => {
     const findOperator = vi.fn().mockResolvedValue({
       id: 12,
       role: Role.OPERATOR,
@@ -783,18 +831,23 @@ describe('ChecklistsService access control', () => {
       isActive: true,
     });
     let assignedOperatorId = 12;
+    let assignedIssueDepartmentId = 3;
     const checklist = makeChecklist();
     const findOperatorChecklist = vi.fn(
       async (args: {
         where: {
           AND: Array<{
             id?: number;
-            issues?: { some: { operatorId: number } };
+            issues?: { some: { AND: Array<{ operatorId?: number }> } };
           }>;
         };
       }) => {
-        const requestedOperatorId = args.where.AND[1]?.issues?.some.operatorId;
-        return requestedOperatorId === assignedOperatorId ? checklist : null;
+        const requestedOperatorId =
+          args.where.AND[1]?.issues?.some.AND[0]?.operatorId;
+        return requestedOperatorId === assignedOperatorId &&
+          assignedIssueDepartmentId === 3
+          ? checklist
+          : null;
       },
     );
     const operatorPrisma = {
@@ -812,11 +865,49 @@ describe('ChecklistsService access control', () => {
     expect(findOperatorChecklist).toHaveBeenLastCalledWith(
       expect.objectContaining({
         where: {
-          AND: [{ id: 5 }, { issues: { some: { operatorId: 12 } } }],
+          AND: [
+            { id: 5 },
+            {
+              issues: {
+                some: {
+                  AND: [
+                    { operatorId: 12 },
+                    {
+                      OR: [
+                        {
+                          equipment: { is: { departmentId: 3 } },
+                          checklist: { is: { departmentId: 3 } },
+                        },
+                        {
+                          equipment: { is: { departmentId: 3 } },
+                          checklistId: null,
+                        },
+                        {
+                          equipmentId: null,
+                          checklist: { is: { departmentId: 3 } },
+                        },
+                        {
+                          equipmentId: null,
+                          checklistId: null,
+                          reporter: { is: { departmentId: 3 } },
+                        },
+                      ],
+                    },
+                  ],
+                },
+              },
+            },
+          ],
         },
       }),
     );
 
+    assignedIssueDepartmentId = 4;
+    await expect(operatorService.findOne(5, 12)).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+
+    assignedIssueDepartmentId = 3;
     assignedOperatorId = 13;
     await expect(operatorService.findOne(5, 12)).rejects.toBeInstanceOf(
       NotFoundException,
@@ -841,4 +932,84 @@ describe('ChecklistsService access control', () => {
       }),
     );
   });
+
+  it('assigns an automatically created issue and notification to an operator in the checklist department', async () => {
+    const createdIssue = { id: 91 };
+    findFirst.mockResolvedValue(makeNormCheckChecklist());
+    checkValue.mockResolvedValue(makeWarningResult());
+    userFindFirst.mockResolvedValue({ id: 21 });
+    issueFindFirst.mockResolvedValue(null);
+    issueCreate.mockResolvedValue(createdIssue);
+
+    await expect(service.checkNorms(5, 12)).resolves.toMatchObject({
+      createdIssuesCount: 1,
+      notificationsCreated: 1,
+      createdIssues: [createdIssue],
+    });
+
+    expect(userFindFirst).toHaveBeenCalledOnce();
+    expect(userFindFirst).toHaveBeenCalledWith({
+      where: {
+        role: Role.OPERATOR,
+        isActive: true,
+        departmentId: 3,
+      },
+      orderBy: { id: 'asc' },
+    });
+    expect(issueCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          checklistId: 5,
+          equipmentId: 44,
+          reporterId: 12,
+          operatorId: 21,
+        }),
+      }),
+    );
+    expect(notificationCreate).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        userId: 21,
+        issueId: createdIssue.id,
+        text: expect.stringContaining('Новый тикет 91'),
+      }),
+    });
+    expect(transaction).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    'an operator without a department',
+    'an operator from another department',
+  ])(
+    'does not fall back to %s when no operator exists in the checklist department',
+    async () => {
+      findFirst.mockResolvedValue(makeNormCheckChecklist());
+      checkValue.mockResolvedValue(makeWarningResult());
+      userFindFirst.mockResolvedValue(null);
+      issueFindFirst.mockResolvedValue(null);
+      issueCreate.mockResolvedValue({ id: 92 });
+
+      await expect(service.checkNorms(5, 12)).resolves.toMatchObject({
+        createdIssuesCount: 1,
+        notificationsCreated: 0,
+      });
+
+      expect(userFindFirst).toHaveBeenCalledOnce();
+      expect(userFindFirst).toHaveBeenCalledWith({
+        where: {
+          role: Role.OPERATOR,
+          isActive: true,
+          departmentId: 3,
+        },
+        orderBy: { id: 'asc' },
+      });
+      expect(issueCreate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            operatorId: null,
+          }),
+        }),
+      );
+      expect(notificationCreate).not.toHaveBeenCalled();
+    },
+  );
 });

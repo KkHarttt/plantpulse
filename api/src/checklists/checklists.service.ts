@@ -229,8 +229,7 @@ export class ChecklistsService {
 
   // Поиск оператора для назначения тикета
   private async findOperator(departmentId: number) {
-    // Сначала ищем оператора своего подразделения
-    let operator = await this.prisma.user.findFirst({
+    return this.prisma.user.findFirst({
       where: {
         role: Role.OPERATOR,
         isActive: true,
@@ -240,22 +239,6 @@ export class ChecklistsService {
         id: 'asc',
       },
     });
-
-    // Если такого нет, ищем общего оператора
-    if (!operator) {
-      operator = await this.prisma.user.findFirst({
-        where: {
-          role: Role.OPERATOR,
-          isActive: true,
-          departmentId: null,
-        },
-        orderBy: {
-          id: 'asc',
-        },
-      });
-    }
-
-    return operator;
   }
 
   // Создание тикета и уведомления

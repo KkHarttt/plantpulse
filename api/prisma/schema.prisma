@@ -190,7 +190,8 @@ model Issue {
   createdAt   DateTime @default(now())
   resolvedAt  DateTime?
 
-  messages ChatMessage[]
+  messages      ChatMessage[]
+  notifications Notification[]
 }
 
 model ChatMessage {
@@ -220,6 +221,7 @@ model Notification {
   userId    Int
   user      User     @relation(fields: [userId], references: [id])
   issueId   Int?
+  issue     Issue?   @relation(fields: [issueId], references: [id], onDelete: SetNull, onUpdate: Cascade)
   text      String
   isRead    Boolean  @default(false)
   createdAt DateTime @default(now())

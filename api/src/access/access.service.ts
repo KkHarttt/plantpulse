@@ -32,6 +32,41 @@ export class AccessService {
     return user;
   }
 
+  private operatorIssueScopeFor(
+    user: Awaited<ReturnType<AccessService['getActiveUser']>>,
+  ): Prisma.IssueWhereInput {
+    if (user.departmentId === null) {
+      return { id: { in: [] } };
+    }
+
+    return {
+      AND: [
+        { operatorId: user.id },
+        {
+          OR: [
+            {
+              equipment: { is: { departmentId: user.departmentId } },
+              checklist: { is: { departmentId: user.departmentId } },
+            },
+            {
+              equipment: { is: { departmentId: user.departmentId } },
+              checklistId: null,
+            },
+            {
+              equipmentId: null,
+              checklist: { is: { departmentId: user.departmentId } },
+            },
+            {
+              equipmentId: null,
+              checklistId: null,
+              reporter: { is: { departmentId: user.departmentId } },
+            },
+          ],
+        },
+      ],
+    };
+  }
+
   private checklistScopeFor(
     user: Awaited<ReturnType<AccessService['getActiveUser']>>,
     action: ChecklistAction,
@@ -110,7 +145,15 @@ export class AccessService {
           );
         }
 
-        return { issues: { some: { operatorId: user.id } } };
+        if (user.departmentId === null) {
+          return { id: { in: [] } };
+        }
+
+        return {
+          issues: {
+            some: this.operatorIssueScopeFor(user),
+          },
+        };
       case Role.WORKER:
         return { userId: user.id };
       default:
@@ -127,7 +170,7 @@ export class AccessService {
       case Role.WORKER:
         return { reporterId: user.id };
       case Role.OPERATOR:
-        return { operatorId: user.id };
+        return this.operatorIssueScopeFor(user);
       case Role.MANAGER:
         if (user.departmentId === null) {
           return { id: { in: [] } };

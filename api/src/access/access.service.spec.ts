@@ -30,6 +30,35 @@ describe('AccessService', () => {
     });
   }
 
+  function operatorIssueScope(operatorId: number, departmentId: number) {
+    return {
+      AND: [
+        { operatorId },
+        {
+          OR: [
+            {
+              equipment: { is: { departmentId } },
+              checklist: { is: { departmentId } },
+            },
+            {
+              equipment: { is: { departmentId } },
+              checklistId: null,
+            },
+            {
+              equipmentId: null,
+              checklist: { is: { departmentId } },
+            },
+            {
+              equipmentId: null,
+              checklistId: null,
+              reporter: { is: { departmentId } },
+            },
+          ],
+        },
+      ],
+    };
+  }
+
   it('limits workers to their own checklists and reported issues', async () => {
     setUser(Role.WORKER, 3);
 
@@ -133,18 +162,29 @@ describe('AccessService', () => {
     });
   });
 
-  it('limits operators to assigned issues and read-only related checklists', async () => {
+  it('limits operator issues and checklists to assigned issues in their department', async () => {
     setUser(Role.OPERATOR, 3);
 
-    await expect(service.issueScope(12)).resolves.toEqual({
-      operatorId: 12,
-    });
+    const issueScope = operatorIssueScope(12, 3);
+
+    await expect(service.issueScope(12)).resolves.toEqual(issueScope);
     await expect(service.checklistScope(12)).resolves.toEqual({
-      issues: { some: { operatorId: 12 } },
+      issues: { some: issueScope },
     });
     await expect(service.checklistScope(12, 'write')).rejects.toBeInstanceOf(
       ForbiddenException,
     );
+  });
+
+  it('gives operators without a department an empty issue scope', async () => {
+    setUser(Role.OPERATOR);
+
+    await expect(service.issueScope(12)).resolves.toEqual({
+      id: { in: [] },
+    });
+    await expect(service.checklistScope(12)).resolves.toEqual({
+      id: { in: [] },
+    });
   });
 
   it('allows administrators full access', async () => {
