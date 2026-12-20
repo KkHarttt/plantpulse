@@ -1,4 +1,3 @@
-
 import {
   Injectable,
   NotFoundException,
@@ -7,18 +6,21 @@ import {
 
 import { PrismaService } from '../prisma/prisma.service.js';
 import { IssueStatus, Role } from '@prisma/client';
+import { AccessService } from '../access/access.service.js';
 
 @Injectable()
 export class IssuesService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly accessService: AccessService,
+  ) {}
 
   // Получение списка тикетов
-  async findAll(userId: number, role: Role) {
+  async findAll(userId: number) {
+    const where = await this.accessService.issueScope(userId);
+
     return this.prisma.issue.findMany({
-      where:
-        role === Role.WORKER
-          ? { reporterId: userId }
-          : {},
+      where,
       include: {
         equipment: true,
         reporter: {
@@ -44,9 +46,10 @@ export class IssuesService {
   }
 
   // Получение одного тикета
-  async findOne(id: number) {
-    const issue = await this.prisma.issue.findUnique({
-      where: { id },
+  async findOne(id: number, userId: number) {
+    const scope = await this.accessService.issueScope(userId);
+    const issue = await this.prisma.issue.findFirst({
+      where: { AND: [{ id }, scope] },
       include: {
         equipment: true,
         reporter: {
@@ -80,8 +83,8 @@ export class IssuesService {
   }
 
   // Назначение тикета оператору
-  async assign(id: number, operatorId: number) {
-    await this.findOne(id);
+  async assign(id: number, operatorId: number, userId: number) {
+    const issue = await this.findOne(id, userId);
 
     const operator = await this.prisma.user.findFirst({
       where: {
@@ -89,11 +92,47 @@ export class IssuesService {
         role: Role.OPERATOR,
         isActive: true,
       },
+      select: {
+        departmentId: true,
+      },
     });
 
     if (!operator) {
+      throw new BadRequestException('Активный оператор с таким ID не найден');
+    }
+
+    const equipmentDepartmentId = issue.equipment?.departmentId;
+    const checklistDepartmentId = issue.checklist?.departmentId;
+
+    if (
+      equipmentDepartmentId !== undefined &&
+      equipmentDepartmentId !== null &&
+      checklistDepartmentId !== undefined &&
+      checklistDepartmentId !== null &&
+      equipmentDepartmentId !== checklistDepartmentId
+    ) {
       throw new BadRequestException(
-        'Активный оператор с таким ID не найден',
+        'Оборудование и чек-лист обращения относятся к разным подразделениям',
+      );
+    }
+
+    let issueDepartmentId = equipmentDepartmentId ?? checklistDepartmentId;
+    if (issueDepartmentId === undefined || issueDepartmentId === null) {
+      const reporter = await this.prisma.user.findUnique({
+        where: { id: issue.reporterId },
+        select: { departmentId: true },
+      });
+      issueDepartmentId = reporter?.departmentId ?? undefined;
+    }
+
+    if (
+      issueDepartmentId === undefined ||
+      issueDepartmentId === null ||
+      operator.departmentId === null ||
+      operator.departmentId !== issueDepartmentId
+    ) {
+      throw new BadRequestException(
+        'Оператор и обращение должны относиться к одному подразделению',
       );
     }
 
@@ -118,9 +157,10 @@ export class IssuesService {
   async updateStatus(
     id: number,
     status: IssueStatus,
+    userId: number,
     resolution?: string,
   ) {
-    await this.findOne(id);
+    await this.findOne(id, userId);
 
     return this.prisma.issue.update({
       where: { id },

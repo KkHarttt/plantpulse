@@ -1,8 +1,6 @@
-
 import {
   Controller,
   Get,
-  Post,
   Patch,
   Body,
   Param,
@@ -26,17 +24,14 @@ export class IssuesController {
   @Get()
   @Roles(Role.ADMIN, Role.MANAGER, Role.OPERATOR, Role.WORKER)
   findAll(@Request() req: any) {
-    return this.issuesService.findAll(
-      Number(req.user.sub),
-      req.user.role,
-    );
+    return this.issuesService.findAll(Number(req.user.sub));
   }
 
   // Получение одного тикета
   @Get(':id')
   @Roles(Role.ADMIN, Role.MANAGER, Role.OPERATOR, Role.WORKER)
-  findOne(@Param('id', ParseIntPipe) id: number) {
-    return this.issuesService.findOne(id);
+  findOne(@Param('id', ParseIntPipe) id: number, @Request() req: any) {
+    return this.issuesService.findOne(id, Number(req.user.sub));
   }
 
   // Назначение тикета оператору
@@ -45,8 +40,13 @@ export class IssuesController {
   assign(
     @Param('id', ParseIntPipe) id: number,
     @Body('operatorId') operatorId: number,
+    @Request() req: any,
   ) {
-    return this.issuesService.assign(id, Number(operatorId));
+    return this.issuesService.assign(
+      id,
+      Number(operatorId),
+      Number(req.user.sub),
+    );
   }
 
   // Изменение статуса тикета
@@ -55,11 +55,13 @@ export class IssuesController {
   updateStatus(
     @Param('id', ParseIntPipe) id: number,
     @Body('status') status: IssueStatus,
+    @Request() req: any,
     @Body('resolution') resolution?: string,
   ) {
     return this.issuesService.updateStatus(
       id,
       status,
+      Number(req.user.sub),
       resolution,
     );
   }
