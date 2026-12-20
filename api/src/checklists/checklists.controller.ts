@@ -1,4 +1,3 @@
-
 import {
   Controller,
   Get,
@@ -7,6 +6,7 @@ import {
   Request,
   Param,
   ParseIntPipe,
+  ParseArrayPipe,
   UseGuards,
 } from '@nestjs/common';
 
@@ -21,50 +21,49 @@ import { Role } from '@prisma/client';
 
 @Controller('checklists')
 @UseGuards(JwtAuthGuard, RolesGuard)
-@Roles(
-  Role.ADMIN,
-  Role.MANAGER,
-  Role.OPERATOR,
-  Role.WORKER,
-)
+@Roles(Role.ADMIN, Role.MANAGER, Role.OPERATOR, Role.WORKER)
 export class ChecklistsController {
-  constructor(
-    private readonly checklistsService: ChecklistsService,
-  ) {}
+  constructor(private readonly checklistsService: ChecklistsService) {}
 
   // Получение всех чек-листов
   @Get()
-  findAll() {
-    return this.checklistsService.findAll();
+  findAll(@Request() req: any) {
+    return this.checklistsService.findAll(Number(req.user.sub));
   }
 
   // Получение одного чек-листа
   @Get(':id')
-  findOne(@Param('id', ParseIntPipe) id: number) {
-    return this.checklistsService.findOne(id);
+  findOne(@Param('id', ParseIntPipe) id: number, @Request() req: any) {
+    return this.checklistsService.findOne(id, Number(req.user.sub));
   }
 
   // Создание нового чек-листа
   @Post()
   create(@Body() dto: CreateChecklistDto, @Request() req: any) {
-    return this.checklistsService.create(
-      dto,
-      Number(req.user.sub),
-    );
+    return this.checklistsService.create(dto, Number(req.user.sub));
   }
 
   // Добавление значений в чек-лист
   @Post(':id/values')
   addValues(
     @Param('id', ParseIntPipe) id: number,
-    @Body('values') values: CreateChecklistValueDto[],
+    @Body(
+      'values',
+      new ParseArrayPipe({
+        items: CreateChecklistValueDto,
+        whitelist: true,
+        forbidNonWhitelisted: true,
+      }),
+    )
+    values: CreateChecklistValueDto[],
+    @Request() req: any,
   ) {
-    return this.checklistsService.addValues(id, values);
+    return this.checklistsService.addValues(id, values, Number(req.user.sub));
   }
 
-  // Проверка нормативов
-  @Get(':id/norm-check')
-  checkNorms(@Param('id', ParseIntPipe) id: number) {
-    return this.checklistsService.checkNorms(id);
+  // Запуск проверки нормативов с созданием обращений при отклонениях
+  @Post(':id/norm-check')
+  checkNorms(@Param('id', ParseIntPipe) id: number, @Request() req: any) {
+    return this.checklistsService.checkNorms(id, Number(req.user.sub));
   }
 }

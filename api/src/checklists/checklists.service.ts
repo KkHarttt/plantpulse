@@ -1,5 +1,5 @@
-
 import {
+  BadRequestException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -7,18 +7,23 @@ import {
 import { PrismaService } from '../prisma/prisma.service.js';
 import { CreateChecklistValueDto } from './dto/create-checklist-value.dto.js';
 import { NormCheckService } from './norm-check.service.js';
-import { Role, Severity } from '@prisma/client';
+import { ItemType, Role, Severity } from '@prisma/client';
+import { AccessService } from '../access/access.service.js';
 
 @Injectable()
 export class ChecklistsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly normCheckService: NormCheckService,
+    private readonly accessService: AccessService,
   ) {}
 
   // Получение всех чек-листов
-  async findAll() {
-    return this.prisma.checklist.findMany({
+  async findAll(userId: number) {
+    const where = await this.accessService.checklistScope(userId);
+
+    const checklists = await this.prisma.checklist.findMany({
+      where,
       include: {
         template: true,
         user: {
@@ -41,12 +46,20 @@ export class ChecklistsService {
         createdAt: 'desc',
       },
     });
+
+    return checklists.map((checklist) => ({
+      ...checklist,
+      values: checklist.values.filter(
+        (value) => value.templateItem.templateId === checklist.templateId,
+      ),
+    }));
   }
 
   // Получение одного чек-листа по ID
-  async findOne(id: number) {
-    const checklist = await this.prisma.checklist.findUnique({
-      where: { id },
+  async findOne(id: number, userId: number) {
+    const scope = await this.accessService.checklistScope(userId);
+    const checklist = await this.prisma.checklist.findFirst({
+      where: { AND: [{ id }, scope] },
       include: {
         template: true,
         user: {
@@ -71,7 +84,12 @@ export class ChecklistsService {
       throw new NotFoundException('Чек-лист не найден');
     }
 
-    return checklist;
+    return {
+      ...checklist,
+      values: checklist.values.filter(
+        (value) => value.templateItem.templateId === checklist.templateId,
+      ),
+    };
   }
 
   // Создание нового чек-листа
@@ -85,6 +103,12 @@ export class ChecklistsService {
     },
     userId: number,
   ) {
+    await this.accessService.assertChecklistCreationAccess(
+      userId,
+      data.departmentId,
+      data.templateId,
+    );
+
     return this.prisma.checklist.create({
       data: {
         templateId: data.templateId,
@@ -114,8 +138,83 @@ export class ChecklistsService {
   async addValues(
     checklistId: number,
     values: CreateChecklistValueDto[],
+    userId: number,
   ) {
-    await this.findOne(checklistId);
+    const scope = await this.accessService.checklistScope(userId, 'write');
+    const checklist = await this.prisma.checklist.findFirst({
+      where: { AND: [{ id: checklistId }, scope] },
+      select: {
+        id: true,
+        templateId: true,
+        departmentId: true,
+      },
+    });
+
+    if (!checklist) {
+      throw new NotFoundException('Чек-лист не найден');
+    }
+
+    const templateItemIds = [
+      ...new Set(values.map((value) => value.templateItemId)),
+    ];
+    const templateItems =
+      templateItemIds.length === 0
+        ? []
+        : await this.prisma.templateItem.findMany({
+            where: {
+              id: { in: templateItemIds },
+              templateId: checklist.templateId,
+              template: {
+                is: { departmentId: checklist.departmentId },
+              },
+              OR: [
+                { equipmentId: null },
+                {
+                  equipment: {
+                    is: { departmentId: checklist.departmentId },
+                  },
+                },
+              ],
+            },
+            select: { id: true, type: true, required: true },
+          });
+
+    if (templateItems.length !== templateItemIds.length) {
+      throw new BadRequestException(
+        'Одно или несколько значений не соответствуют шаблону чек-листа',
+      );
+    }
+
+    const itemRules = new Map<number, { type: ItemType; required: boolean }>();
+    for (const item of templateItems) {
+      itemRules.set(item.id, { type: item.type, required: item.required });
+    }
+
+    const hasInvalidValueType = values.some((value) => {
+      const itemRule = itemRules.get(value.templateItemId);
+      if (!itemRule) {
+        return true;
+      }
+
+      if (itemRule.type === ItemType.NUMBER) {
+        return (
+          value.done !== undefined ||
+          (itemRule.required &&
+            (value.numberValue === undefined || value.numberValue === null))
+        );
+      }
+
+      return (
+        value.numberValue !== undefined ||
+        (itemRule.required && (value.done === undefined || value.done === null))
+      );
+    });
+
+    if (hasInvalidValueType) {
+      throw new BadRequestException(
+        'Значение не соответствует типу элемента шаблона',
+      );
+    }
 
     return this.prisma.checklistValue.createMany({
       data: values.map((value) => ({
@@ -195,9 +294,7 @@ export class ChecklistsService {
     }
 
     const severity =
-      result.status === 'CRITICAL'
-        ? Severity.CRITICAL
-        : Severity.WARNING;
+      result.status === 'CRITICAL' ? Severity.CRITICAL : Severity.WARNING;
 
     const title = `${result.status}: ${result.parameter}`;
 
@@ -240,9 +337,10 @@ export class ChecklistsService {
   }
 
   // Автоматическая проверка числовых показателей
-  async checkNorms(checklistId: number) {
-    const checklist = await this.prisma.checklist.findUnique({
-      where: { id: checklistId },
+  async checkNorms(checklistId: number, userId: number) {
+    const scope = await this.accessService.checklistScope(userId, 'write');
+    const checklist = await this.prisma.checklist.findFirst({
+      where: { AND: [{ id: checklistId }, scope] },
       include: {
         values: {
           include: {
@@ -260,12 +358,12 @@ export class ChecklistsService {
     const createdIssues = [];
 
     let operator: { id: number } | null = null;
+    const validValues = checklist.values.filter(
+      (value) => value.templateItem.templateId === checklist.templateId,
+    );
 
-    for (const item of checklist.values) {
-      if (
-        item.numberValue === null ||
-        item.templateItem.equipmentId === null
-      ) {
+    for (const item of validValues) {
+      if (item.numberValue === null || item.templateItem.equipmentId === null) {
         continue;
       }
 
@@ -279,10 +377,7 @@ export class ChecklistsService {
       results.push(result);
 
       // Тикеты создаются только при отклонениях
-      if (
-        result.status !== 'WARNING' &&
-        result.status !== 'CRITICAL'
-      ) {
+      if (result.status !== 'WARNING' && result.status !== 'CRITICAL') {
         continue;
       }
 
@@ -309,9 +404,7 @@ export class ChecklistsService {
       checkedCount: results.length,
       createdIssuesCount: createdIssues.length,
       createdIssues,
-      notificationsCreated: operator
-        ? createdIssues.length
-        : 0,
+      notificationsCreated: operator ? createdIssues.length : 0,
       results,
     };
   }

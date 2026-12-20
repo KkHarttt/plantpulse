@@ -1,18 +1,844 @@
-import { Test, TestingModule } from '@nestjs/testing';
+import {
+  BadRequestException,
+  ForbiddenException,
+  NotFoundException,
+} from '@nestjs/common';
+import { ItemType, Role } from '@prisma/client';
+import { AccessService } from '../access/access.service.js';
+import { PrismaService } from '../prisma/prisma.service.js';
 import { ChecklistsService } from './checklists.service.js';
+import { NormCheckService } from './norm-check.service.js';
 
-describe('ChecklistsService', () => {
-  let service: ChecklistsService;
+describe('ChecklistsService access control', () => {
+  const findFirst = vi.fn();
+  const findManyChecklists = vi.fn();
+  const findTemplateItems = vi.fn();
+  const checklistScope = vi.fn();
+  const createMany = vi.fn();
+  const checkValue = vi.fn();
+  const issueFindFirst = vi.fn();
+  const issueCreate = vi.fn();
+  const notificationCreate = vi.fn();
+  const prisma = {
+    checklist: {
+      findFirst,
+      findMany: findManyChecklists,
+    },
+    templateItem: { findMany: findTemplateItems },
+    checklistValue: { createMany },
+    issue: {
+      findFirst: issueFindFirst,
+      create: issueCreate,
+    },
+    notification: { create: notificationCreate },
+  } as unknown as PrismaService;
+  const accessService = {
+    checklistScope,
+  } as unknown as AccessService;
+  const normCheckService = {
+    checkValue,
+  } as unknown as NormCheckService;
+  const service = new ChecklistsService(
+    prisma,
+    normCheckService,
+    accessService,
+  );
 
-  beforeEach(async () => {
-    const module: TestingModule = await Test.createTestingModule({
-      providers: [ChecklistsService],
-    }).compile();
+  function makeChecklist(
+    values: Array<{ templateItem: { templateId: number } }> = [],
+  ) {
+    return {
+      id: 5,
+      templateId: 8,
+      departmentId: 3,
+      values,
+    };
+  }
 
-    service = module.get<ChecklistsService>(ChecklistsService);
+  function makeCreationService() {
+    const findUser = vi.fn();
+    const findTemplate = vi.fn();
+    const createChecklist = vi.fn();
+    const creationPrisma = {
+      user: { findUnique: findUser },
+      checklistTemplate: { findUnique: findTemplate },
+      checklist: { create: createChecklist },
+    } as unknown as PrismaService;
+    const creationAccessService = new AccessService(creationPrisma);
+    const creationService = new ChecklistsService(
+      creationPrisma,
+      normCheckService,
+      creationAccessService,
+    );
+
+    return { creationService, findUser, findTemplate, createChecklist };
+  }
+
+  beforeEach(() => {
+    findFirst.mockReset();
+    findManyChecklists.mockReset();
+    findTemplateItems.mockReset().mockResolvedValue([]);
+    checklistScope.mockReset();
+    createMany.mockReset();
+    checkValue.mockReset();
+    issueFindFirst.mockReset();
+    issueCreate.mockReset();
+    notificationCreate.mockReset();
+    checklistScope.mockResolvedValue({ userId: 12 });
   });
 
-  it('should be defined', () => {
-    expect(service).toBeDefined();
+  it('creates a checklist for a worker in their department', async () => {
+    const { creationService, findUser, findTemplate, createChecklist } =
+      makeCreationService();
+    const data = {
+      templateId: 8,
+      departmentId: 3,
+      date: '2026-12-19',
+      shift: 'DAY' as const,
+      comment: 'validated checklist',
+    };
+    const created = { id: 21, ...data, userId: 12 };
+
+    findUser.mockResolvedValue({
+      id: 12,
+      role: Role.WORKER,
+      departmentId: 3,
+      isActive: true,
+    });
+    findTemplate.mockResolvedValue({
+      departmentId: 3,
+      items: [{ equipment: null }],
+    });
+    createChecklist.mockResolvedValue(created);
+
+    await expect(creationService.create(data, 12)).resolves.toEqual(created);
+
+    expect(createChecklist).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          templateId: 8,
+          departmentId: 3,
+          userId: 12,
+          date: new Date(data.date),
+          shift: 'DAY',
+          photoUrls: [],
+        }),
+      }),
+    );
+  });
+
+  it('creates a checklist for a manager in their department', async () => {
+    const { creationService, findUser, findTemplate, createChecklist } =
+      makeCreationService();
+    const data = {
+      templateId: 8,
+      departmentId: 3,
+      date: '2026-12-19',
+      shift: 'MORNING' as const,
+    };
+
+    findUser.mockResolvedValue({
+      id: 12,
+      role: Role.MANAGER,
+      departmentId: 3,
+      isActive: true,
+    });
+    findTemplate.mockResolvedValue({
+      departmentId: 3,
+      items: [{ equipment: null }],
+    });
+    createChecklist.mockResolvedValue({ id: 22 });
+
+    await expect(creationService.create(data, 12)).resolves.toEqual({
+      id: 22,
+    });
+    expect(createChecklist).toHaveBeenCalledOnce();
+  });
+
+  it('does not create a checklist for an operator', async () => {
+    const { creationService, findUser, findTemplate, createChecklist } =
+      makeCreationService();
+    findUser.mockResolvedValue({
+      id: 12,
+      role: Role.OPERATOR,
+      departmentId: 3,
+      isActive: true,
+    });
+
+    await expect(
+      creationService.create(
+        {
+          templateId: 8,
+          departmentId: 3,
+          date: '2026-12-19',
+          shift: 'DAY',
+        },
+        12,
+      ),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+
+    expect(findTemplate).not.toHaveBeenCalled();
+    expect(createChecklist).not.toHaveBeenCalled();
+  });
+
+  it('does not create a checklist outside the user department', async () => {
+    const { creationService, findUser, findTemplate, createChecklist } =
+      makeCreationService();
+    findUser.mockResolvedValue({
+      id: 12,
+      role: Role.MANAGER,
+      departmentId: 3,
+      isActive: true,
+    });
+    findTemplate.mockResolvedValue({
+      departmentId: 4,
+      items: [],
+    });
+
+    await expect(
+      creationService.create(
+        {
+          templateId: 8,
+          departmentId: 4,
+          date: '2026-12-19',
+          shift: 'DAY',
+        },
+        12,
+      ),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+
+    expect(findTemplate).not.toHaveBeenCalled();
+    expect(createChecklist).not.toHaveBeenCalled();
+  });
+
+  it('does not create a checklist from a template in another department', async () => {
+    const { creationService, findUser, findTemplate, createChecklist } =
+      makeCreationService();
+    findUser.mockResolvedValue({
+      id: 12,
+      role: Role.MANAGER,
+      departmentId: 3,
+      isActive: true,
+    });
+    findTemplate.mockResolvedValue({
+      departmentId: 4,
+      items: [],
+    });
+
+    await expect(
+      creationService.create(
+        {
+          templateId: 8,
+          departmentId: 3,
+          date: '2026-12-19',
+          shift: 'DAY',
+        },
+        12,
+      ),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+
+    expect(createChecklist).not.toHaveBeenCalled();
+  });
+
+  it('does not create a checklist with equipment from another department', async () => {
+    const { creationService, findUser, findTemplate, createChecklist } =
+      makeCreationService();
+    findUser.mockResolvedValue({
+      id: 12,
+      role: Role.MANAGER,
+      departmentId: 3,
+      isActive: true,
+    });
+    findTemplate.mockResolvedValue({
+      departmentId: 3,
+      items: [{ equipment: { departmentId: 4 } }],
+    });
+
+    await expect(
+      creationService.create(
+        {
+          templateId: 8,
+          departmentId: 3,
+          date: '2026-12-19',
+          shift: 'DAY',
+        },
+        12,
+      ),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+
+    expect(createChecklist).not.toHaveBeenCalled();
+  });
+
+  it('returns only checklists within the current user scope', async () => {
+    const records = [makeChecklist()];
+    findManyChecklists.mockResolvedValue(records);
+
+    await expect(service.findAll(12)).resolves.toEqual(records);
+    expect(findManyChecklists).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { userId: 12 } }),
+    );
+  });
+
+  it('allows access to a checklist matching the user scope', async () => {
+    const checklist = makeChecklist();
+    findFirst.mockResolvedValue(checklist);
+
+    await expect(service.findOne(5, 12)).resolves.toEqual(checklist);
+    expect(findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { AND: [{ id: 5 }, { userId: 12 }] },
+      }),
+    );
+  });
+
+  it('does not return values linked to a different template', async () => {
+    const checklist = makeChecklist([{ templateItem: { templateId: 99 } }]);
+    findFirst.mockResolvedValue(checklist);
+    checklistScope.mockResolvedValue({ departmentId: 3 });
+
+    const result = await service.findOne(5, 12);
+
+    expect(result.values).toEqual([]);
+  });
+
+  it('filters values from other templates in checklist lists', async () => {
+    const records = [
+      makeChecklist([
+        { templateItem: { templateId: 99 } },
+        { templateItem: { templateId: 8 } },
+      ]),
+    ];
+    findManyChecklists.mockResolvedValue(records);
+    checklistScope.mockResolvedValue({ departmentId: 3 });
+
+    const result = await service.findAll(12);
+
+    expect(result[0].values).toEqual([{ templateItem: { templateId: 8 } }]);
+  });
+
+  it('hides a checklist outside the user scope', async () => {
+    findFirst.mockResolvedValue(null);
+
+    await expect(service.findOne(5, 12)).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+  });
+
+  it('does not add values to a checklist outside the user scope', async () => {
+    findFirst.mockResolvedValue(null);
+
+    await expect(service.addValues(5, [], 12)).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+    expect(checklistScope).toHaveBeenCalledWith(12, 'write');
+    expect(findTemplateItems).not.toHaveBeenCalled();
+    expect(createMany).not.toHaveBeenCalled();
+  });
+
+  it('rejects a worker value linked to another template', async () => {
+    findFirst.mockResolvedValue(makeChecklist());
+
+    await expect(
+      service.addValues(5, [{ templateItemId: 90, numberValue: 30 }], 12),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    expect(findTemplateItems).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          id: { in: [90] },
+          templateId: 8,
+        }),
+      }),
+    );
+    expect(createMany).not.toHaveBeenCalled();
+  });
+
+  it('rejects a manager value whose template belongs to another department', async () => {
+    findFirst.mockResolvedValue(makeChecklist());
+    checklistScope.mockResolvedValue({ departmentId: 3 });
+
+    await expect(
+      service.addValues(5, [{ templateItemId: 90, numberValue: 30 }], 12),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    expect(findTemplateItems).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          template: { is: { departmentId: 3 } },
+          OR: [
+            { equipmentId: null },
+            { equipment: { is: { departmentId: 3 } } },
+          ],
+        }),
+      }),
+    );
+    expect(createMany).not.toHaveBeenCalled();
+  });
+
+  it('rejects a template item linked to equipment in another department', async () => {
+    findFirst.mockResolvedValue(makeChecklist());
+    checklistScope.mockResolvedValue({ departmentId: 3 });
+
+    await expect(
+      service.addValues(5, [{ templateItemId: 90, numberValue: 30 }], 12),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    expect(findTemplateItems).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          OR: [
+            { equipmentId: null },
+            { equipment: { is: { departmentId: 3 } } },
+          ],
+        }),
+      }),
+    );
+    expect(createMany).not.toHaveBeenCalled();
+  });
+
+  it('rejects an unequipped item from another template', async () => {
+    findFirst.mockResolvedValue(makeChecklist());
+
+    await expect(
+      service.addValues(5, [{ templateItemId: 90, done: true }], 12),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    expect(findTemplateItems).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          templateId: 8,
+        }),
+      }),
+    );
+    expect(createMany).not.toHaveBeenCalled();
+  });
+
+  it('rejects a mixed valid/invalid batch without saving any values or side effects', async () => {
+    findFirst.mockResolvedValue(makeChecklist());
+    findTemplateItems.mockResolvedValue([{ id: 2, type: ItemType.NUMBER }]);
+    const values = [
+      { templateItemId: 2, numberValue: 30 },
+      { templateItemId: 90, numberValue: 40 },
+    ];
+
+    await expect(service.addValues(5, values, 12)).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+
+    expect(createMany).not.toHaveBeenCalled();
+    expect(checkValue).not.toHaveBeenCalled();
+    expect(issueFindFirst).not.toHaveBeenCalled();
+    expect(issueCreate).not.toHaveBeenCalled();
+    expect(notificationCreate).not.toHaveBeenCalled();
+  });
+
+  it('rejects values whose payload does not match the template item type', async () => {
+    findFirst.mockResolvedValue(makeChecklist());
+    findTemplateItems.mockResolvedValue([
+      { id: 2, type: ItemType.NUMBER, required: true },
+    ]);
+
+    await expect(
+      service.addValues(5, [{ templateItemId: 2, done: true }], 12),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    expect(createMany).not.toHaveBeenCalled();
+  });
+
+  it('rejects a required NUMBER item without numberValue', async () => {
+    findFirst.mockResolvedValue(makeChecklist());
+    findTemplateItems.mockResolvedValue([
+      { id: 2, type: ItemType.NUMBER, required: true },
+    ]);
+
+    await expect(
+      service.addValues(5, [{ templateItemId: 2 }], 12),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    expect(createMany).not.toHaveBeenCalled();
+  });
+
+  it('rejects null for a required NUMBER item', async () => {
+    findFirst.mockResolvedValue(makeChecklist());
+    findTemplateItems.mockResolvedValue([
+      { id: 2, type: ItemType.NUMBER, required: true },
+    ]);
+
+    await expect(
+      service.addValues(5, [{ templateItemId: 2, numberValue: null }], 12),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    expect(createMany).not.toHaveBeenCalled();
+  });
+
+  it('accepts zero for a required NUMBER item', async () => {
+    findFirst.mockResolvedValue(makeChecklist());
+    findTemplateItems.mockResolvedValue([
+      { id: 2, type: ItemType.NUMBER, required: true },
+    ]);
+    createMany.mockResolvedValue({ count: 1 });
+
+    await expect(
+      service.addValues(5, [{ templateItemId: 2, numberValue: 0 }], 12),
+    ).resolves.toEqual({ count: 1 });
+
+    expect(createMany).toHaveBeenCalledOnce();
+  });
+
+  it('rejects a required PLAN_CHECK item without done', async () => {
+    findFirst.mockResolvedValue(makeChecklist());
+    findTemplateItems.mockResolvedValue([
+      { id: 2, type: ItemType.PLAN_CHECK, required: true },
+    ]);
+
+    await expect(
+      service.addValues(5, [{ templateItemId: 2 }], 12),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    expect(createMany).not.toHaveBeenCalled();
+  });
+
+  it('accepts false for a required PLAN_CHECK item', async () => {
+    findFirst.mockResolvedValue(makeChecklist());
+    findTemplateItems.mockResolvedValue([
+      { id: 2, type: ItemType.PLAN_CHECK, required: true },
+    ]);
+    createMany.mockResolvedValue({ count: 1 });
+
+    await expect(
+      service.addValues(5, [{ templateItemId: 2, done: false }], 12),
+    ).resolves.toEqual({ count: 1 });
+
+    expect(createMany).toHaveBeenCalledOnce();
+  });
+
+  it('allows an omitted value for an optional NUMBER item', async () => {
+    findFirst.mockResolvedValue(makeChecklist());
+    findTemplateItems.mockResolvedValue([
+      { id: 2, type: ItemType.NUMBER, required: false },
+    ]);
+    createMany.mockResolvedValue({ count: 1 });
+
+    await expect(
+      service.addValues(5, [{ templateItemId: 2 }], 12),
+    ).resolves.toEqual({ count: 1 });
+
+    expect(createMany).toHaveBeenCalledOnce();
+  });
+
+  it('allows an omitted value for an optional PLAN_CHECK item', async () => {
+    findFirst.mockResolvedValue(makeChecklist());
+    findTemplateItems.mockResolvedValue([
+      { id: 2, type: ItemType.PLAN_CHECK, required: false },
+    ]);
+    createMany.mockResolvedValue({ count: 1 });
+
+    await expect(
+      service.addValues(5, [{ templateItemId: 2 }], 12),
+    ).resolves.toEqual({ count: 1 });
+
+    expect(createMany).toHaveBeenCalledOnce();
+  });
+
+  it('allows null for an optional NUMBER item', async () => {
+    findFirst.mockResolvedValue(makeChecklist());
+    findTemplateItems.mockResolvedValue([
+      { id: 2, type: ItemType.NUMBER, required: false },
+    ]);
+    createMany.mockResolvedValue({ count: 1 });
+
+    await expect(
+      service.addValues(5, [{ templateItemId: 2, numberValue: null }], 12),
+    ).resolves.toEqual({ count: 1 });
+
+    expect(createMany).toHaveBeenCalledWith({
+      data: [
+        expect.objectContaining({
+          templateItemId: 2,
+          numberValue: null,
+        }),
+      ],
+    });
+  });
+
+  it('allows null for an optional PLAN_CHECK item', async () => {
+    findFirst.mockResolvedValue(makeChecklist());
+    findTemplateItems.mockResolvedValue([
+      { id: 2, type: ItemType.PLAN_CHECK, required: false },
+    ]);
+    createMany.mockResolvedValue({ count: 1 });
+
+    await expect(
+      service.addValues(5, [{ templateItemId: 2, done: null }], 12),
+    ).resolves.toEqual({ count: 1 });
+
+    expect(createMany).toHaveBeenCalledWith({
+      data: [
+        expect.objectContaining({
+          templateItemId: 2,
+          done: null,
+        }),
+      ],
+    });
+  });
+
+  it('rejects NUMBER items supplied with done and PLAN_CHECK items supplied with numberValue', async () => {
+    findFirst.mockResolvedValue(makeChecklist());
+    findTemplateItems.mockResolvedValue([
+      { id: 2, type: ItemType.NUMBER, required: false },
+      { id: 3, type: ItemType.PLAN_CHECK, required: false },
+    ]);
+
+    await expect(
+      service.addValues(
+        5,
+        [
+          { templateItemId: 2, done: false },
+          { templateItemId: 3, numberValue: 0 },
+        ],
+        12,
+      ),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    expect(createMany).not.toHaveBeenCalled();
+  });
+
+  it('adds values for an administrator when template references are valid', async () => {
+    findFirst.mockResolvedValue(makeChecklist());
+    checklistScope.mockResolvedValue({});
+    findTemplateItems.mockResolvedValue([
+      { id: 2, type: ItemType.NUMBER, required: true },
+    ]);
+    createMany.mockResolvedValue({ count: 1 });
+
+    await expect(
+      service.addValues(5, [{ templateItemId: 2, numberValue: 30 }], 1),
+    ).resolves.toEqual({ count: 1 });
+
+    expect(createMany).toHaveBeenCalledOnce();
+  });
+
+  it('accepts an empty values array for an accessible checklist', async () => {
+    findFirst.mockResolvedValue(makeChecklist());
+    createMany.mockResolvedValue({ count: 0 });
+
+    await expect(service.addValues(5, [], 12)).resolves.toEqual({ count: 0 });
+
+    expect(findTemplateItems).not.toHaveBeenCalled();
+    expect(createMany).toHaveBeenCalledWith({ data: [] });
+  });
+
+  it('validates and saves multiple valid values in one batch', async () => {
+    findFirst.mockResolvedValue(makeChecklist());
+    findTemplateItems.mockResolvedValue([
+      { id: 2, type: ItemType.NUMBER, required: true },
+      { id: 3, type: ItemType.PLAN_CHECK, required: true },
+    ]);
+    createMany.mockResolvedValue({ count: 2 });
+    const values = [
+      { templateItemId: 2, numberValue: 0 },
+      { templateItemId: 3, done: false },
+    ];
+
+    await expect(service.addValues(5, values, 12)).resolves.toEqual({
+      count: 2,
+    });
+
+    expect(findTemplateItems).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ id: { in: [2, 3] } }),
+      }),
+    );
+    expect(createMany).toHaveBeenCalledOnce();
+    expect(createMany).toHaveBeenCalledWith({
+      data: [
+        {
+          checklistId: 5,
+          templateItemId: 2,
+          numberValue: 0,
+          done: undefined,
+          failReason: undefined,
+        },
+        {
+          checklistId: 5,
+          templateItemId: 3,
+          numberValue: undefined,
+          done: false,
+          failReason: undefined,
+        },
+      ],
+    });
+  });
+
+  it('does not run norm checks for a checklist outside the user scope', async () => {
+    findFirst.mockResolvedValue(null);
+
+    await expect(service.checkNorms(5, 12)).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+    expect(checkValue).not.toHaveBeenCalled();
+  });
+
+  it('does not process legacy values linked to a different template', async () => {
+    findFirst.mockResolvedValue({
+      id: 5,
+      templateId: 8,
+      departmentId: 3,
+      userId: 12,
+      values: [
+        {
+          id: 7,
+          numberValue: 30,
+          templateItem: {
+            templateId: 99,
+            equipmentId: 44,
+            label: 'pressure',
+          },
+        },
+      ],
+    });
+
+    await expect(service.checkNorms(5, 12)).resolves.toMatchObject({
+      checkedCount: 0,
+      createdIssuesCount: 0,
+    });
+    expect(checkValue).not.toHaveBeenCalled();
+    expect(issueFindFirst).not.toHaveBeenCalled();
+    expect(issueCreate).not.toHaveBeenCalled();
+    expect(notificationCreate).not.toHaveBeenCalled();
+  });
+
+  it('denies operators norm-check side effects while preserving checklist reads', async () => {
+    const findOperator = vi.fn().mockResolvedValue({
+      id: 12,
+      role: Role.OPERATOR,
+      departmentId: 3,
+      isActive: true,
+    });
+    const operatorFindFirst = vi.fn();
+    const operatorPrisma = {
+      user: { findUnique: findOperator },
+      checklist: { findFirst: operatorFindFirst },
+    } as unknown as PrismaService;
+    const operatorAccess = new AccessService(operatorPrisma);
+    const operatorService = new ChecklistsService(
+      operatorPrisma,
+      normCheckService,
+      operatorAccess,
+    );
+
+    await expect(operatorService.checkNorms(5, 12)).rejects.toBeInstanceOf(
+      ForbiddenException,
+    );
+    expect(operatorFindFirst).not.toHaveBeenCalled();
+    expect(checkValue).not.toHaveBeenCalled();
+    expect(issueCreate).not.toHaveBeenCalled();
+    expect(notificationCreate).not.toHaveBeenCalled();
+  });
+
+  it('does not run norm checks for a manager checklist outside their department', async () => {
+    const findManager = vi.fn().mockResolvedValue({
+      id: 21,
+      role: Role.MANAGER,
+      departmentId: 3,
+      isActive: true,
+    });
+    const managerFindFirst = vi.fn().mockResolvedValue(null);
+    const managerPrisma = {
+      user: { findUnique: findManager },
+      checklist: { findFirst: managerFindFirst },
+    } as unknown as PrismaService;
+    const managerAccess = new AccessService(managerPrisma);
+    const managerService = new ChecklistsService(
+      managerPrisma,
+      normCheckService,
+      managerAccess,
+    );
+
+    await expect(managerService.checkNorms(5, 21)).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+    expect(managerFindFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          AND: [
+            { id: 5 },
+            expect.objectContaining({
+              AND: expect.arrayContaining([{ departmentId: 3 }]),
+            }),
+          ],
+        },
+      }),
+    );
+    expect(checkValue).not.toHaveBeenCalled();
+    expect(issueCreate).not.toHaveBeenCalled();
+    expect(notificationCreate).not.toHaveBeenCalled();
+  });
+
+  it('revokes an operator checklist when its issue is reassigned', async () => {
+    const findOperator = vi.fn().mockResolvedValue({
+      id: 12,
+      role: Role.OPERATOR,
+      departmentId: 3,
+      isActive: true,
+    });
+    let assignedOperatorId = 12;
+    const checklist = makeChecklist();
+    const findOperatorChecklist = vi.fn(
+      async (args: {
+        where: {
+          AND: Array<{
+            id?: number;
+            issues?: { some: { operatorId: number } };
+          }>;
+        };
+      }) => {
+        const requestedOperatorId = args.where.AND[1]?.issues?.some.operatorId;
+        return requestedOperatorId === assignedOperatorId ? checklist : null;
+      },
+    );
+    const operatorPrisma = {
+      user: { findUnique: findOperator },
+      checklist: { findFirst: findOperatorChecklist },
+    } as unknown as PrismaService;
+    const operatorAccess = new AccessService(operatorPrisma);
+    const operatorService = new ChecklistsService(
+      operatorPrisma,
+      normCheckService,
+      operatorAccess,
+    );
+
+    await expect(operatorService.findOne(5, 12)).resolves.toEqual(checklist);
+    expect(findOperatorChecklist).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        where: {
+          AND: [{ id: 5 }, { issues: { some: { operatorId: 12 } } }],
+        },
+      }),
+    );
+
+    assignedOperatorId = 13;
+    await expect(operatorService.findOne(5, 12)).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+  });
+
+  it('runs norm checks for a checklist inside the user scope', async () => {
+    findFirst.mockResolvedValue({
+      id: 5,
+      templateId: 8,
+      values: [],
+    });
+
+    await expect(service.checkNorms(5, 12)).resolves.toMatchObject({
+      checklistId: 5,
+      checkedCount: 0,
+    });
+    expect(checklistScope).toHaveBeenCalledWith(12, 'write');
+    expect(findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { AND: [{ id: 5 }, { userId: 12 }] },
+      }),
+    );
   });
 });

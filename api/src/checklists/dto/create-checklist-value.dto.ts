@@ -1,4 +1,3 @@
-
 import {
   IsInt,
   IsNumber,
@@ -10,15 +9,16 @@ import {
 
 export class CreateChecklistValueDto {
   @IsInt()
+  @Min(1)
   templateItemId: number;
 
   @IsOptional()
   @IsNumber()
-  numberValue?: number;
+  numberValue?: number | null;
 
   @IsOptional()
   @IsBoolean()
-  done?: boolean;
+  done?: boolean | null;
 
   @IsOptional()
   @IsString()
