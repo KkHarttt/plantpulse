@@ -242,6 +242,22 @@ export function submitChecklist(
   });
 }
 
+export function saveChecklistValues(
+  token: string,
+  id: number,
+  values: Array<{
+    templateItemId: number;
+    numberValue?: number;
+    done?: boolean;
+    failReason?: string;
+  }>,
+): Promise<{ count: number }> {
+  return request<{ count: number }>(`/checklists/${id}/values`, token, {
+    method: "POST",
+    body: JSON.stringify({ values }),
+  });
+}
+
 export function getChecklists(token: string) {
   return request<Checklist[]>("/checklists", token);
 }

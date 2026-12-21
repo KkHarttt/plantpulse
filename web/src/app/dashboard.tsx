@@ -37,6 +37,7 @@ import {
   login,
   markNotificationRead,
   runNormCheck,
+  saveChecklistValues,
   sendMessage,
   submitChecklist,
   updateIssueStatus,
@@ -610,6 +611,7 @@ function ChecklistDetail({
   normResult,
   onRunNorms,
   onBack,
+  onSaveDraft,
   onSubmit,
 }: {
   checklist: Checklist | null;
@@ -618,6 +620,14 @@ function ChecklistDetail({
   normResult: NormCheckResponse | null;
   onRunNorms: () => void;
   onBack: () => void;
+  onSaveDraft: (
+    values: Array<{
+      templateItemId: number;
+      numberValue?: number;
+      done?: boolean;
+      failReason?: string;
+    }>,
+  ) => Promise<void>;
   onSubmit: (
     values: Array<{
       templateItemId: number;
@@ -649,7 +659,9 @@ function ChecklistDetail({
     ),
   );
   const [submitError, setSubmitError] = useState("");
-  const [submittingValues, setSubmittingValues] = useState(false);
+  const [savingOperation, setSavingOperation] = useState<
+    "draft" | "submit" | null
+  >(null);
 
   if (busy) return <LoadingState />;
   if (!checklist) {
@@ -661,11 +673,8 @@ function ChecklistDetail({
     );
   }
 
-  async function submitValues(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!template) return;
-    setSubmitError("");
-    setSubmittingValues(true);
+  function collectValues() {
+    if (!template) return [];
     const values: Array<{
       templateItemId: number;
       numberValue?: number;
@@ -694,12 +703,33 @@ function ChecklistDetail({
         });
       }
     });
+    return values;
+  }
+
+  async function saveDraft() {
+    if (!template) return;
+    setSubmitError("");
+    setSavingOperation("draft");
     try {
-      await onSubmit(values);
+      await onSaveDraft(collectValues());
     } catch (error) {
       setSubmitError(getErrorMessage(error));
     } finally {
-      setSubmittingValues(false);
+      setSavingOperation(null);
+    }
+  }
+
+  async function submitValues(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!template) return;
+    setSubmitError("");
+    setSavingOperation("submit");
+    try {
+      await onSubmit(collectValues());
+    } catch (error) {
+      setSubmitError(getErrorMessage(error));
+    } finally {
+      setSavingOperation(null);
     }
   }
 
@@ -797,8 +827,23 @@ function ChecklistDetail({
             </div>
           ))}
           <ErrorNotice message={submitError} />
-          <button className="button button-primary" disabled={submittingValues}>
-            {submittingValues ? "Отправляем…" : "Отправить чек-лист"}
+          <button
+            className="button button-secondary"
+            disabled={savingOperation !== null}
+            onClick={() => void saveDraft()}
+            type="button"
+          >
+            {savingOperation === "draft"
+              ? "Сохраняем…"
+              : "Сохранить черновик"}
+          </button>
+          <button
+            className="button button-primary"
+            disabled={savingOperation !== null}
+          >
+            {savingOperation === "submit"
+              ? "Отправляем…"
+              : "Отправить чек-лист"}
           </button>
         </form>
       )}
@@ -1544,6 +1589,32 @@ export default function Dashboard() {
     setIssues(await getIssues(session.access_token));
   }
 
+  async function handleSaveChecklistDraft(
+    values: Array<{
+      templateItemId: number;
+      numberValue?: number;
+      done?: boolean;
+      failReason?: string;
+    }>,
+  ) {
+    if (!session || !selectedChecklist) return;
+    await saveChecklistValues(
+      session.access_token,
+      selectedChecklist.id,
+      values,
+    );
+    const updatedChecklist = await getChecklist(
+      session.access_token,
+      selectedChecklist.id,
+    );
+    setSelectedChecklist(updatedChecklist);
+    setChecklists((current) =>
+      current.map((item) =>
+        item.id === updatedChecklist.id ? updatedChecklist : item,
+      ),
+    );
+  }
+
   function openChecklist(checklist: Checklist) {
     setSelectedChecklist(checklist);
     setNormResult(null);
@@ -1759,6 +1830,7 @@ export default function Dashboard() {
               }
               normResult={normResult}
               onBack={() => setActivePage("checklists")}
+              onSaveDraft={handleSaveChecklistDraft}
               onRunNorms={handleRunNorms}
               onSubmit={handleSubmitChecklist}
             />
