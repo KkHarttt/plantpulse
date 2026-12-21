@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -53,6 +54,31 @@ export class ChecklistsService {
         (value) => value.templateItem.templateId === checklist.templateId,
       ),
     }));
+  }
+
+  async findTemplates(userId: number) {
+    const scope = await this.accessService.checklistTemplateScope(userId);
+    return this.prisma.checklistTemplate.findMany({
+      where: {
+        AND: [scope, { isArchived: false }],
+      },
+      include: {
+        items: {
+          orderBy: { order: 'asc' },
+          include: {
+            equipment: {
+              select: {
+                id: true,
+                name: true,
+                code: true,
+                departmentId: true,
+              },
+            },
+          },
+        },
+      },
+      orderBy: { name: 'asc' },
+    });
   }
 
   // Получение одного чек-листа по ID
@@ -147,6 +173,7 @@ export class ChecklistsService {
         id: true,
         templateId: true,
         departmentId: true,
+        status: true,
       },
     });
 
@@ -154,26 +181,132 @@ export class ChecklistsService {
       throw new NotFoundException('Чек-лист не найден');
     }
 
-    const templateItemIds = [
-      ...new Set(values.map((value) => value.templateItemId)),
-    ];
+    if (checklist.status !== 'DRAFT') {
+      throw new ConflictException('Отправленный чек-лист нельзя изменить');
+    }
+
+    await this.validateValues(
+      checklist.templateId,
+      checklist.departmentId,
+      values,
+    );
+    return this.prisma.checklistValue.createMany({
+      data: values.map((value) => ({
+        checklistId,
+        templateItemId: value.templateItemId,
+        numberValue: value.numberValue,
+        done: value.done,
+        failReason: value.failReason?.trim() ?? '',
+      })),
+    });
+  }
+
+  async submit(
+    checklistId: number,
+    values: CreateChecklistValueDto[],
+    userId: number,
+  ) {
+    const scope = await this.accessService.checklistScope(userId, 'write');
+    const checklist = await this.prisma.checklist.findFirst({
+      where: { AND: [{ id: checklistId }, scope] },
+      select: {
+        id: true,
+        templateId: true,
+        departmentId: true,
+        status: true,
+        template: {
+          select: {
+            items: {
+              select: { id: true, required: true },
+            },
+          },
+        },
+      },
+    });
+
+    if (!checklist) {
+      throw new NotFoundException('Чек-лист не найден');
+    }
+
+    if (checklist.status === 'SUBMITTED') {
+      const currentChecklist = await this.findOne(checklistId, userId);
+      const normCheck = await this.checkNorms(checklistId, userId);
+      return { checklist: currentChecklist, normCheck };
+    }
+
+    if (checklist.status !== 'DRAFT') {
+      throw new ConflictException('Нельзя отправить этот чек-лист');
+    }
+
+    await this.validateValues(
+      checklist.templateId,
+      checklist.departmentId,
+      values,
+    );
+    const providedItemIds = new Set(
+      values.map((value) => value.templateItemId),
+    );
+    const missingRequired = checklist.template.items.filter(
+      (item) => item.required && !providedItemIds.has(item.id),
+    );
+    if (missingRequired.length > 0) {
+      throw new BadRequestException(
+        'Заполните все обязательные пункты чек-листа',
+      );
+    }
+
+    const submittedAt = new Date();
+    await this.prisma.$transaction(async (tx) => {
+      const updateResult = await tx.checklist.updateMany({
+        where: { id: checklistId, status: 'DRAFT' },
+        data: { status: 'SUBMITTED', submittedAt },
+      });
+      if (updateResult.count !== 1) {
+        throw new ConflictException('Чек-лист уже был отправлен');
+      }
+
+      await tx.checklistValue.deleteMany({ where: { checklistId } });
+      if (values.length > 0) {
+        await tx.checklistValue.createMany({
+          data: values.map((value) => ({
+            checklistId,
+            templateItemId: value.templateItemId,
+            numberValue: value.numberValue,
+            done: value.done,
+            failReason: value.failReason?.trim() ?? '',
+          })),
+        });
+      }
+    });
+
+    const submittedChecklist = await this.findOne(checklistId, userId);
+    const normCheck = await this.checkNorms(checklistId, userId);
+    return { checklist: submittedChecklist, normCheck };
+  }
+
+  private async validateValues(
+    templateId: number,
+    departmentId: number,
+    values: CreateChecklistValueDto[],
+  ) {
+    const templateItemIds = values.map((value) => value.templateItemId);
+    if (new Set(templateItemIds).size !== templateItemIds.length) {
+      throw new BadRequestException(
+        'Для каждого пункта шаблона можно указать только одно значение',
+      );
+    }
+
     const templateItems =
       templateItemIds.length === 0
         ? []
         : await this.prisma.templateItem.findMany({
             where: {
               id: { in: templateItemIds },
-              templateId: checklist.templateId,
-              template: {
-                is: { departmentId: checklist.departmentId },
-              },
+              templateId,
+              template: { is: { departmentId } },
               OR: [
                 { equipmentId: null },
-                {
-                  equipment: {
-                    is: { departmentId: checklist.departmentId },
-                  },
-                },
+                { equipment: { is: { departmentId } } },
               ],
             },
             select: { id: true, type: true, required: true },
@@ -189,13 +322,9 @@ export class ChecklistsService {
     for (const item of templateItems) {
       itemRules.set(item.id, { type: item.type, required: item.required });
     }
-
-    const hasInvalidValueType = values.some((value) => {
+    const hasInvalidValue = values.some((value) => {
       const itemRule = itemRules.get(value.templateItemId);
-      if (!itemRule) {
-        return true;
-      }
-
+      if (!itemRule) return true;
       if (itemRule.type === ItemType.NUMBER) {
         return (
           value.done !== undefined ||
@@ -203,28 +332,20 @@ export class ChecklistsService {
             (value.numberValue === undefined || value.numberValue === null))
         );
       }
-
-      return (
+      if (
         value.numberValue !== undefined ||
         (itemRule.required && (value.done === undefined || value.done === null))
-      );
+      ) {
+        return true;
+      }
+      return value.done === false && !value.failReason?.trim();
     });
-
-    if (hasInvalidValueType) {
+    if (hasInvalidValue) {
       throw new BadRequestException(
-        'Значение не соответствует типу элемента шаблона',
+        'Значение не соответствует обязательным правилам пункта шаблона',
       );
     }
-
-    return this.prisma.checklistValue.createMany({
-      data: values.map((value) => ({
-        checklistId,
-        templateItemId: value.templateItemId,
-        numberValue: value.numberValue,
-        done: value.done,
-        failReason: value.failReason,
-      })),
-    });
+    return templateItems;
   }
 
   // Поиск оператора для назначения тикета

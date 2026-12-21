@@ -161,6 +161,43 @@ export class AccessService {
     }
   }
 
+  private checklistTemplateScopeFor(
+    user: Awaited<ReturnType<AccessService['getActiveUser']>>,
+  ): Prisma.ChecklistTemplateWhereInput {
+    switch (user.role) {
+      case Role.ADMIN:
+        return {};
+      case Role.WORKER:
+      case Role.MANAGER:
+        return user.departmentId === null
+          ? { id: { in: [] } }
+          : {
+              AND: [
+                { departmentId: user.departmentId },
+                {
+                  items: {
+                    every: {
+                      OR: [
+                        { equipmentId: null },
+                        {
+                          equipment: {
+                            is: { departmentId: user.departmentId },
+                          },
+                        },
+                      ],
+                    },
+                  },
+                },
+              ],
+            };
+      case Role.OPERATOR:
+      default:
+        throw new ForbiddenException(
+          'У пользователя нет доступа к шаблонам чек-листов',
+        );
+    }
+  }
+
   private issueScopeFor(
     user: Awaited<ReturnType<AccessService['getActiveUser']>>,
   ): Prisma.IssueWhereInput {
@@ -254,6 +291,12 @@ export class AccessService {
     action: ChecklistAction = 'read',
   ): Promise<Prisma.ChecklistWhereInput> {
     return this.checklistScopeFor(await this.getActiveUser(userId), action);
+  }
+
+  async checklistTemplateScope(
+    userId: number,
+  ): Promise<Prisma.ChecklistTemplateWhereInput> {
+    return this.checklistTemplateScopeFor(await this.getActiveUser(userId));
   }
 
   async issueScope(userId: number): Promise<Prisma.IssueWhereInput> {

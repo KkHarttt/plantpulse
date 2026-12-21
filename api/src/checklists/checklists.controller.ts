@@ -13,6 +13,7 @@ import {
 import { ChecklistsService } from './checklists.service.js';
 import { CreateChecklistDto } from './dto/create-checklist.dto.js';
 import { CreateChecklistValueDto } from './dto/create-checklist-value.dto.js';
+import { SubmitChecklistDto } from './dto/submit-checklist.dto.js';
 
 import { JwtAuthGuard } from '../guards/jwt-auth.guard.js';
 import { RolesGuard } from '../guards/roles.guard.js';
@@ -24,6 +25,12 @@ import { Role } from '@prisma/client';
 @Roles(Role.ADMIN, Role.MANAGER, Role.OPERATOR, Role.WORKER)
 export class ChecklistsController {
   constructor(private readonly checklistsService: ChecklistsService) {}
+
+  @Get('templates')
+  @Roles(Role.ADMIN, Role.MANAGER, Role.WORKER)
+  findTemplates(@Request() req: any) {
+    return this.checklistsService.findTemplates(Number(req.user.sub));
+  }
 
   // Получение всех чек-листов
   @Get()
@@ -65,5 +72,14 @@ export class ChecklistsController {
   @Post(':id/norm-check')
   checkNorms(@Param('id', ParseIntPipe) id: number, @Request() req: any) {
     return this.checklistsService.checkNorms(id, Number(req.user.sub));
+  }
+
+  @Post(':id/submit')
+  submit(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: SubmitChecklistDto,
+    @Request() req: any,
+  ) {
+    return this.checklistsService.submit(id, dto.values, Number(req.user.sub));
   }
 }

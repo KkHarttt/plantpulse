@@ -1,4 +1,3 @@
-
 import {
   Injectable,
   UnauthorizedException,
@@ -16,11 +15,7 @@ export class AuthService {
     private readonly jwtService: JwtService,
   ) {}
 
-  async register(data: {
-    login: string;
-    password: string;
-    fullName: string;
-  }) {
+  async register(data: { login: string; password: string; fullName: string }) {
     const existingUser = await this.prisma.user.findUnique({
       where: { login: data.login },
     });
@@ -57,10 +52,7 @@ export class AuthService {
       throw new UnauthorizedException('Неверный логин или пароль');
     }
 
-    const passwordIsValid = await bcrypt.compare(
-      password,
-      user.passwordHash,
-    );
+    const passwordIsValid = await bcrypt.compare(password, user.passwordHash);
 
     if (!passwordIsValid) {
       throw new UnauthorizedException('Неверный логин или пароль');
@@ -81,5 +73,34 @@ export class AuthService {
         role: user.role,
       },
     };
+  }
+
+  async getProfile(userId: number) {
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: {
+        id: true,
+        login: true,
+        fullName: true,
+        role: true,
+        departmentId: true,
+        isActive: true,
+        department: {
+          select: {
+            id: true,
+            name: true,
+          },
+        },
+      },
+    });
+
+    if (!user || !user.isActive) {
+      throw new UnauthorizedException(
+        'Пользователь не найден или деактивирован',
+      );
+    }
+
+    const { isActive: _isActive, ...profile } = user;
+    return profile;
   }
 }

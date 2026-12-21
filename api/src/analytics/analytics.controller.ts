@@ -1,9 +1,4 @@
-
-import {
-  Controller,
-  Get,
-  UseGuards,
-} from '@nestjs/common';
+import { Controller, Get, Request, UseGuards } from '@nestjs/common';
 
 import { AnalyticsService } from './analytics.service.js';
 import { JwtAuthGuard } from '../guards/jwt-auth.guard.js';
@@ -15,25 +10,23 @@ import { Role } from '@prisma/client';
 @UseGuards(JwtAuthGuard, RolesGuard)
 @Roles(Role.ADMIN, Role.MANAGER)
 export class AnalyticsController {
-  constructor(
-    private readonly analyticsService: AnalyticsService,
-  ) {}
+  constructor(private readonly analyticsService: AnalyticsService) {}
 
   // Общая статистика Dashboard
   @Get('dashboard')
-  getDashboard() {
-    return this.analyticsService.getDashboard();
+  getDashboard(@Request() req: any) {
+    return this.analyticsService.getDashboard(Number(req.user.sub));
   }
 
   // Тикеты по статусам
   @Get('issues/status')
-  getIssuesByStatus() {
-    return this.analyticsService.getIssuesByStatus();
+  getIssuesByStatus(@Request() req: any) {
+    return this.analyticsService.getIssuesByStatus(Number(req.user.sub));
   }
 
   // Тикеты по серьёзности
   @Get('issues/severity')
-  getIssuesBySeverity() {
-    return this.analyticsService.getIssuesBySeverity();
+  getIssuesBySeverity(@Request() req: any) {
+    return this.analyticsService.getIssuesBySeverity(Number(req.user.sub));
   }
 }

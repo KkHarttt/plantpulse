@@ -1,14 +1,18 @@
-
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { IssueStatus, Severity, ChecklistStatus } from '@prisma/client';
+import { AccessService } from '../access/access.service.js';
 
 @Injectable()
 export class AnalyticsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly accessService: AccessService,
+  ) {}
 
   // Общая статистика системы
-  async getDashboard() {
+  async getDashboard(userId: number) {
+    const scopes = await this.accessService.analyticsScopes(userId);
     const [
       totalEquipment,
       activeEquipment,
@@ -20,30 +24,43 @@ export class AnalyticsService {
       criticalIssues,
       warningIssues,
     ] = await Promise.all([
-      this.prisma.equipment.count(),
       this.prisma.equipment.count({
-        where: { isActive: true },
+        where: scopes.equipment,
       }),
-      this.prisma.checklist.count(),
+      this.prisma.equipment.count({
+        where: { AND: [scopes.equipment, { isActive: true }] },
+      }),
       this.prisma.checklist.count({
-        where: { status: ChecklistStatus.SUBMITTED },
+        where: scopes.checklist,
       }),
-      this.prisma.issue.count(),
-      this.prisma.issue.count({
+      this.prisma.checklist.count({
         where: {
-          status: {
-            not: IssueStatus.RESOLVED,
-          },
+          AND: [scopes.checklist, { status: ChecklistStatus.SUBMITTED }],
         },
       }),
       this.prisma.issue.count({
-        where: { status: IssueStatus.RESOLVED },
+        where: scopes.issue,
       }),
       this.prisma.issue.count({
-        where: { severity: Severity.CRITICAL },
+        where: {
+          AND: [
+            scopes.issue,
+            {
+              status: {
+                not: IssueStatus.RESOLVED,
+              },
+            },
+          ],
+        },
       }),
       this.prisma.issue.count({
-        where: { severity: Severity.WARNING },
+        where: { AND: [scopes.issue, { status: IssueStatus.RESOLVED }] },
+      }),
+      this.prisma.issue.count({
+        where: { AND: [scopes.issue, { severity: Severity.CRITICAL }] },
+      }),
+      this.prisma.issue.count({
+        where: { AND: [scopes.issue, { severity: Severity.WARNING }] },
       }),
     ]);
 
@@ -67,14 +84,15 @@ export class AnalyticsService {
   }
 
   // Статистика тикетов по статусам
-  async getIssuesByStatus() {
+  async getIssuesByStatus(userId: number) {
+    const where = await this.accessService.analyticsScopes(userId);
     const statuses = Object.values(IssueStatus);
 
     const result = await Promise.all(
       statuses.map(async (status) => ({
         status,
         count: await this.prisma.issue.count({
-          where: { status },
+          where: { AND: [where.issue, { status }] },
         }),
       })),
     );
@@ -83,14 +101,15 @@ export class AnalyticsService {
   }
 
   // Статистика тикетов по серьёзности
-  async getIssuesBySeverity() {
+  async getIssuesBySeverity(userId: number) {
+    const where = await this.accessService.analyticsScopes(userId);
     const severities = Object.values(Severity);
 
     const result = await Promise.all(
       severities.map(async (severity) => ({
         severity,
         count: await this.prisma.issue.count({
-          where: { severity },
+          where: { AND: [where.issue, { severity }] },
         }),
       })),
     );

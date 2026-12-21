@@ -10,6 +10,7 @@ import { ChecklistsModule } from './checklists/checklists.module.js';
 import { IssuesModule } from './issues/issues.module.js';
 import { NotificationsModule } from './notifications/notifications.module.js';
 import { AnalyticsModule } from './analytics/analytics.module.js';
+import { ChatModule } from './chat/chat.module.js';
 
 @Module({
   imports: [
@@ -23,6 +24,7 @@ import { AnalyticsModule } from './analytics/analytics.module.js';
     IssuesModule,
     NotificationsModule,
     AnalyticsModule,
+    ChatModule,
   ],
   controllers: [AppController],
   providers: [AppService, RolesGuard],

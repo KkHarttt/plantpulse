@@ -73,6 +73,22 @@ describe('AccessService', () => {
   it('limits managers to their department', async () => {
     setUser(Role.MANAGER, 3);
 
+    await expect(service.checklistTemplateScope(12)).resolves.toEqual({
+      AND: [
+        { departmentId: 3 },
+        {
+          items: {
+            every: {
+              OR: [
+                { equipmentId: null },
+                { equipment: { is: { departmentId: 3 } } },
+              ],
+            },
+          },
+        },
+      ],
+    });
+
     const checklistScope = await service.checklistScope(12);
     expect(checklistScope).toEqual({
       AND: [
@@ -174,6 +190,40 @@ describe('AccessService', () => {
     await expect(service.checklistScope(12, 'write')).rejects.toBeInstanceOf(
       ForbiddenException,
     );
+  });
+
+  it('limits worker template catalog to their department and denies operators', async () => {
+    setUser(Role.WORKER, 3);
+    await expect(service.checklistTemplateScope(12)).resolves.toEqual({
+      AND: [
+        { departmentId: 3 },
+        {
+          items: {
+            every: {
+              OR: [
+                { equipmentId: null },
+                { equipment: { is: { departmentId: 3 } } },
+              ],
+            },
+          },
+        },
+      ],
+    });
+
+    setUser(Role.OPERATOR, 3);
+    await expect(service.checklistTemplateScope(12)).rejects.toBeInstanceOf(
+      ForbiddenException,
+    );
+  });
+
+  it('gives admins all checklist templates and no templates to managers without a department', async () => {
+    setUser(Role.ADMIN);
+    await expect(service.checklistTemplateScope(12)).resolves.toEqual({});
+
+    setUser(Role.MANAGER);
+    await expect(service.checklistTemplateScope(12)).resolves.toEqual({
+      id: { in: [] },
+    });
   });
 
   it('gives operators without a department an empty issue scope', async () => {

@@ -22,11 +22,15 @@ describe('ChecklistsController access context', () => {
   const findOne = vi.fn();
   const addValues = vi.fn();
   const checkNorms = vi.fn();
+  const findTemplates = vi.fn();
+  const submit = vi.fn();
   const service = {
     findAll,
     findOne,
     addValues,
     checkNorms,
+    findTemplates,
+    submit,
   } as unknown as ChecklistsService;
   const controller = new ChecklistsController(service);
   const request = { user: { sub: '12' } };
@@ -36,11 +40,15 @@ describe('ChecklistsController access context', () => {
     await controller.findOne(5, request);
     await controller.addValues(5, [], request);
     await controller.checkNorms(5, request);
+    await controller.findTemplates(request);
+    await controller.submit(5, { values: [] }, request);
 
     expect(findAll).toHaveBeenCalledWith(12);
     expect(findOne).toHaveBeenCalledWith(5, 12);
     expect(addValues).toHaveBeenCalledWith(5, [], 12);
     expect(checkNorms).toHaveBeenCalledWith(5, 12);
+    expect(findTemplates).toHaveBeenCalledWith(12);
+    expect(submit).toHaveBeenCalledWith(5, [], 12);
   });
 
   it('uses POST for norm-check because it can create issues and notifications', () => {
@@ -54,6 +62,30 @@ describe('ChecklistsController access context', () => {
     );
     expect(Reflect.getMetadata(PATH_METADATA, handler)).toBe(':id/norm-check');
   });
+
+  it('registers the template catalog and submit routes', () => {
+    const templateHandler = Object.getOwnPropertyDescriptor(
+      ChecklistsController.prototype,
+      'findTemplates',
+    )?.value;
+    const submitHandler = Object.getOwnPropertyDescriptor(
+      ChecklistsController.prototype,
+      'submit',
+    )?.value;
+
+    expect(Reflect.getMetadata(METHOD_METADATA, templateHandler)).toBe(
+      RequestMethod.GET,
+    );
+    expect(Reflect.getMetadata(PATH_METADATA, templateHandler)).toBe(
+      'templates',
+    );
+    expect(Reflect.getMetadata(METHOD_METADATA, submitHandler)).toBe(
+      RequestMethod.POST,
+    );
+    expect(Reflect.getMetadata(PATH_METADATA, submitHandler)).toBe(
+      ':id/submit',
+    );
+  });
 });
 
 describe('ChecklistsController HTTP values validation', () => {
@@ -61,6 +93,7 @@ describe('ChecklistsController HTTP values validation', () => {
   const findChecklist = vi.fn();
   const findTemplateItems = vi.fn();
   const createMany = vi.fn();
+  const submitChecklist = vi.fn();
   const checklistScope = vi.fn();
   const templateItems = new Map([
     [1, { id: 1, type: ItemType.NUMBER, required: true }],
@@ -86,6 +119,7 @@ describe('ChecklistsController HTTP values validation', () => {
   const service = {
     addValues,
     create: createChecklist,
+    submit: submitChecklist,
   } as unknown as ChecklistsService;
   const jwtGuard = {
     canActivate: (context: ExecutionContext) => {
@@ -102,6 +136,7 @@ describe('ChecklistsController HTTP values validation', () => {
       id: 5,
       templateId: 8,
       departmentId: 3,
+      status: 'DRAFT',
     });
     findTemplateItems
       .mockReset()
@@ -115,6 +150,7 @@ describe('ChecklistsController HTTP values validation', () => {
     createMany.mockReset().mockResolvedValue({ count: 1 });
     checklistScope.mockReset().mockResolvedValue({ userId: 12 });
     createChecklist.mockReset().mockResolvedValue({ id: 5 });
+    submitChecklist.mockReset().mockResolvedValue({ checklist: { id: 5 } });
     addValues
       .mockReset()
       .mockImplementation((id, values, userId) =>
@@ -154,6 +190,10 @@ describe('ChecklistsController HTTP values validation', () => {
 
   function postChecklist(dto: Record<string, unknown>) {
     return request(app.getHttpServer()).post('/checklists').send(dto);
+  }
+
+  function postSubmit(dto: Record<string, unknown>) {
+    return request(app.getHttpServer()).post('/checklists/5/submit').send(dto);
   }
 
   it('rejects non-positive templateId and departmentId values over HTTP', async () => {
@@ -242,15 +282,35 @@ describe('ChecklistsController HTTP values validation', () => {
 
     await postValues([
       { templateItemId: 1, numberValue: 0 },
-      { templateItemId: 2, done: false },
+      { templateItemId: 2, done: false, failReason: 'Equipment stopped' },
     ]).expect(201);
 
     expect(addValues).toHaveBeenCalledWith(
       5,
       expect.arrayContaining([
         expect.objectContaining({ templateItemId: 1, numberValue: 0 }),
-        expect.objectContaining({ templateItemId: 2, done: false }),
+        expect.objectContaining({
+          templateItemId: 2,
+          done: false,
+          failReason: 'Equipment stopped',
+        }),
       ]),
+      12,
+    );
+  });
+
+  it('validates submit values and forwards the authenticated user', async () => {
+    await postSubmit({
+      values: [{ templateItemId: '2', done: false, failReason: 'Blocked' }],
+    }).expect(400);
+    expect(submitChecklist).not.toHaveBeenCalled();
+
+    await postSubmit({
+      values: [{ templateItemId: 2, done: false, failReason: 'Blocked' }],
+    }).expect(201);
+    expect(submitChecklist).toHaveBeenCalledWith(
+      5,
+      [{ templateItemId: 2, done: false, failReason: 'Blocked' }],
       12,
     );
   });
