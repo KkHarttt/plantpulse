@@ -47,6 +47,7 @@ type Page =
   | "overview"
   | "checklists"
   | "checklist-detail"
+  | "assistant"
   | "issues"
   | "issue-detail"
   | "analytics"
@@ -120,6 +121,7 @@ const pageTitles: Record<Page, string> = {
   overview: "Обзор",
   checklists: "Мои чек-листы",
   "checklist-detail": "Чек-лист",
+  assistant: "ИИ-помощник",
   issues: "Обращения",
   "issue-detail": "Обращение и чат",
   analytics: "Аналитика",
@@ -942,10 +944,12 @@ function IssuesPage({
   issues,
   busy,
   onOpen,
+  title = "Обращения",
 }: {
   issues: Issue[];
   busy: boolean;
   onOpen: (issue: Issue) => void;
+  title?: string;
 }) {
   if (busy) return <LoadingState />;
   if (issues.length === 0) {
@@ -962,7 +966,7 @@ function IssuesPage({
       <div className="section-heading section-heading-card">
         <div>
           <span className="eyebrow">Производственные проблемы</span>
-          <h2>Обращения</h2>
+          <h2>{title}</h2>
         </div>
         <span className="count-pill">{issues.length} всего</span>
       </div>
@@ -1177,8 +1181,8 @@ function IssueDetail({
           </button>
         </form>
         <p className="chat-disclaimer">
-          Чат работает через HTTP API. Ответы ИИ и сообщения в реальном времени
-          backend пока не предоставляет.
+          Ответы ИИ на сообщения работника и сообщения оператора сохраняются в
+          общей истории обращения.
         </p>
       </div>
     </section>
@@ -1384,6 +1388,7 @@ export default function Dashboard() {
       return [
         { id: "overview" as const, label: "Обзор", icon: "⌂" },
         { id: "checklists" as const, label: "Чек-листы", icon: "☷" },
+        { id: "assistant" as const, label: "ИИ-помощник", icon: "✦" },
         { id: "notifications" as const, label: "Уведомления", icon: "◉" },
       ];
     }
@@ -1453,7 +1458,7 @@ export default function Dashboard() {
         ) {
           const data = await getChecklist(token, selectedChecklistId);
           if (!cancelled) setSelectedChecklist(data);
-        } else if (activePage === "issues") {
+        } else if (activePage === "issues" || activePage === "assistant") {
           const data = await getIssues(token);
           if (!cancelled) setIssues(data);
         } else if (
@@ -1649,6 +1654,15 @@ export default function Dashboard() {
     try {
       await sendMessage(session.access_token, selectedIssue.id, text);
       setMessages(await getMessages(session.access_token, selectedIssue.id));
+    } catch (sendError) {
+      try {
+        setMessages(await getMessages(session.access_token, selectedIssue.id));
+      } catch (historyError) {
+        throw new Error(
+          `${getErrorMessage(sendError)}. Не удалось обновить историю: ${getErrorMessage(historyError)}`,
+        );
+      }
+      throw sendError;
     } finally {
       setSending(false);
     }
@@ -1716,7 +1730,7 @@ export default function Dashboard() {
         <nav className="side-nav" aria-label="Основная навигация">
           {navigation.map((item) => (
             <button
-              className={`nav-item ${activePage === item.id || (item.id === "issues" && activePage === "issue-detail") || (item.id === "checklists" && activePage === "checklist-detail") ? "nav-item-active" : ""}`}
+              className={`nav-item ${activePage === item.id || ((item.id === "issues" || item.id === "assistant") && activePage === "issue-detail") || (item.id === "checklists" && activePage === "checklist-detail") ? "nav-item-active" : ""}`}
               key={item.id}
               onClick={() => setActivePage(item.id)}
             >
@@ -1838,13 +1852,23 @@ export default function Dashboard() {
           {activePage === "issues" && (
             <IssuesPage busy={busy} issues={issues} onOpen={openIssue} />
           )}
+          {activePage === "assistant" && (
+            <IssuesPage
+              busy={busy}
+              issues={issues}
+              onOpen={openIssue}
+              title="Выберите обращение для помощи ИИ"
+            />
+          )}
           {activePage === "issue-detail" && (
             <IssueDetail
               key={selectedIssue?.id}
               busy={busy}
               issue={selectedIssue}
               messages={messages}
-              onBack={() => setActivePage("issues")}
+              onBack={() =>
+                setActivePage(role === "WORKER" ? "assistant" : "issues")
+              }
               onSend={handleSendMessage}
               onUpdateStatus={handleStatusUpdate}
               sending={sending}
