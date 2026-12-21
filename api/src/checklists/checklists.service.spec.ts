@@ -16,7 +16,6 @@ describe('ChecklistsService access control', () => {
   const findManyTemplates = vi.fn();
   const findTemplateItems = vi.fn();
   const checklistScope = vi.fn();
-  const createMany = vi.fn();
   const userFindFirst = vi.fn();
   const checkValue = vi.fn();
   const issueFindFirst = vi.fn();
@@ -46,7 +45,7 @@ describe('ChecklistsService access control', () => {
     },
     checklistTemplate: { findMany: findManyTemplates },
     templateItem: { findMany: findTemplateItems },
-    checklistValue: { createMany },
+    checklistValue: {},
     issue: {
       findFirst: issueFindFirst,
       create: issueCreate,
@@ -138,7 +137,7 @@ describe('ChecklistsService access control', () => {
     findManyTemplates.mockReset();
     findTemplateItems.mockReset().mockResolvedValue([]);
     checklistScope.mockReset();
-    createMany.mockReset();
+    transactionCreateMany.mockReset().mockResolvedValue({ count: 0 });
     userFindFirst.mockReset();
     checkValue.mockReset();
     issueFindFirst.mockReset();
@@ -421,7 +420,9 @@ describe('ChecklistsService access control', () => {
     );
     expect(checklistScope).toHaveBeenCalledWith(12, 'write');
     expect(findTemplateItems).not.toHaveBeenCalled();
-    expect(createMany).not.toHaveBeenCalled();
+    expect(transactionCreateMany).not.toHaveBeenCalled();
+    expect(checklistValueDeleteMany).not.toHaveBeenCalled();
+    expect(transaction).not.toHaveBeenCalled();
   });
 
   it('rejects a worker value linked to another template', async () => {
@@ -439,7 +440,7 @@ describe('ChecklistsService access control', () => {
         }),
       }),
     );
-    expect(createMany).not.toHaveBeenCalled();
+    expect(transactionCreateMany).not.toHaveBeenCalled();
   });
 
   it('rejects a manager value whose template belongs to another department', async () => {
@@ -461,7 +462,7 @@ describe('ChecklistsService access control', () => {
         }),
       }),
     );
-    expect(createMany).not.toHaveBeenCalled();
+    expect(transactionCreateMany).not.toHaveBeenCalled();
   });
 
   it('rejects a template item linked to equipment in another department', async () => {
@@ -482,7 +483,7 @@ describe('ChecklistsService access control', () => {
         }),
       }),
     );
-    expect(createMany).not.toHaveBeenCalled();
+    expect(transactionCreateMany).not.toHaveBeenCalled();
   });
 
   it('rejects an unequipped item from another template', async () => {
@@ -499,7 +500,7 @@ describe('ChecklistsService access control', () => {
         }),
       }),
     );
-    expect(createMany).not.toHaveBeenCalled();
+    expect(transactionCreateMany).not.toHaveBeenCalled();
   });
 
   it('rejects a mixed valid/invalid batch without saving any values or side effects', async () => {
@@ -514,11 +515,14 @@ describe('ChecklistsService access control', () => {
       BadRequestException,
     );
 
-    expect(createMany).not.toHaveBeenCalled();
+    expect(transactionCreateMany).not.toHaveBeenCalled();
     expect(checkValue).not.toHaveBeenCalled();
     expect(issueFindFirst).not.toHaveBeenCalled();
     expect(issueCreate).not.toHaveBeenCalled();
     expect(notificationCreate).not.toHaveBeenCalled();
+    expect(transaction).not.toHaveBeenCalled();
+    expect(checklistValueDeleteMany).not.toHaveBeenCalled();
+    expect(transactionCreateMany).not.toHaveBeenCalled();
   });
 
   it('rejects values whose payload does not match the template item type', async () => {
@@ -531,7 +535,7 @@ describe('ChecklistsService access control', () => {
       service.addValues(5, [{ templateItemId: 2, done: true }], 12),
     ).rejects.toBeInstanceOf(BadRequestException);
 
-    expect(createMany).not.toHaveBeenCalled();
+    expect(transactionCreateMany).not.toHaveBeenCalled();
   });
 
   it('rejects a required NUMBER item without numberValue', async () => {
@@ -544,7 +548,7 @@ describe('ChecklistsService access control', () => {
       service.addValues(5, [{ templateItemId: 2 }], 12),
     ).rejects.toBeInstanceOf(BadRequestException);
 
-    expect(createMany).not.toHaveBeenCalled();
+    expect(transactionCreateMany).not.toHaveBeenCalled();
   });
 
   it('rejects null for a required NUMBER item', async () => {
@@ -557,7 +561,7 @@ describe('ChecklistsService access control', () => {
       service.addValues(5, [{ templateItemId: 2, numberValue: null }], 12),
     ).rejects.toBeInstanceOf(BadRequestException);
 
-    expect(createMany).not.toHaveBeenCalled();
+    expect(transactionCreateMany).not.toHaveBeenCalled();
   });
 
   it('accepts zero for a required NUMBER item', async () => {
@@ -565,13 +569,30 @@ describe('ChecklistsService access control', () => {
     findTemplateItems.mockResolvedValue([
       { id: 2, type: ItemType.NUMBER, required: true },
     ]);
-    createMany.mockResolvedValue({ count: 1 });
+    transactionCreateMany.mockResolvedValue({ count: 1 });
 
     await expect(
       service.addValues(5, [{ templateItemId: 2, numberValue: 0 }], 12),
     ).resolves.toEqual({ count: 1 });
 
-    expect(createMany).toHaveBeenCalledOnce();
+    expect(checklistScope).toHaveBeenCalledWith(12, 'write');
+    expect(transaction).toHaveBeenCalledOnce();
+    expect(checklistValueDeleteMany).toHaveBeenCalledWith({
+      where: { checklistId: 5 },
+    });
+    expect(transactionCreateMany).toHaveBeenCalledOnce();
+    expect(transactionCreateMany).toHaveBeenCalledWith({
+      data: [
+        expect.objectContaining({
+          checklistId: 5,
+          templateItemId: 2,
+          numberValue: 0,
+        }),
+      ],
+    });
+    expect(checkValue).not.toHaveBeenCalled();
+    expect(issueCreate).not.toHaveBeenCalled();
+    expect(notificationCreate).not.toHaveBeenCalled();
   });
 
   it('rejects a required PLAN_CHECK item without done', async () => {
@@ -584,7 +605,7 @@ describe('ChecklistsService access control', () => {
       service.addValues(5, [{ templateItemId: 2 }], 12),
     ).rejects.toBeInstanceOf(BadRequestException);
 
-    expect(createMany).not.toHaveBeenCalled();
+    expect(transactionCreateMany).not.toHaveBeenCalled();
   });
 
   it('requires a reason when a PLAN_CHECK item is not completed', async () => {
@@ -596,7 +617,7 @@ describe('ChecklistsService access control', () => {
     await expect(
       service.addValues(5, [{ templateItemId: 2, done: false }], 12),
     ).rejects.toBeInstanceOf(BadRequestException);
-    expect(createMany).not.toHaveBeenCalled();
+    expect(transactionCreateMany).not.toHaveBeenCalled();
   });
 
   it('does not allow adding values to a submitted checklist', async () => {
@@ -606,7 +627,7 @@ describe('ChecklistsService access control', () => {
       service.addValues(5, [{ templateItemId: 2, done: true }], 12),
     ).rejects.toBeInstanceOf(ConflictException);
     expect(findTemplateItems).not.toHaveBeenCalled();
-    expect(createMany).not.toHaveBeenCalled();
+    expect(transactionCreateMany).not.toHaveBeenCalled();
   });
 
   it('rejects submission when a required item is missing', async () => {
@@ -719,7 +740,7 @@ describe('ChecklistsService access control', () => {
     findTemplateItems.mockResolvedValue([
       { id: 2, type: ItemType.PLAN_CHECK, required: true },
     ]);
-    createMany.mockResolvedValue({ count: 1 });
+    transactionCreateMany.mockResolvedValue({ count: 1 });
 
     await expect(
       service.addValues(
@@ -729,7 +750,7 @@ describe('ChecklistsService access control', () => {
       ),
     ).resolves.toEqual({ count: 1 });
 
-    expect(createMany).toHaveBeenCalledOnce();
+    expect(transactionCreateMany).toHaveBeenCalledOnce();
   });
 
   it('allows an omitted value for an optional NUMBER item', async () => {
@@ -737,13 +758,13 @@ describe('ChecklistsService access control', () => {
     findTemplateItems.mockResolvedValue([
       { id: 2, type: ItemType.NUMBER, required: false },
     ]);
-    createMany.mockResolvedValue({ count: 1 });
+    transactionCreateMany.mockResolvedValue({ count: 1 });
 
     await expect(
       service.addValues(5, [{ templateItemId: 2 }], 12),
     ).resolves.toEqual({ count: 1 });
 
-    expect(createMany).toHaveBeenCalledOnce();
+    expect(transactionCreateMany).toHaveBeenCalledOnce();
   });
 
   it('allows an omitted value for an optional PLAN_CHECK item', async () => {
@@ -751,13 +772,13 @@ describe('ChecklistsService access control', () => {
     findTemplateItems.mockResolvedValue([
       { id: 2, type: ItemType.PLAN_CHECK, required: false },
     ]);
-    createMany.mockResolvedValue({ count: 1 });
+    transactionCreateMany.mockResolvedValue({ count: 1 });
 
     await expect(
       service.addValues(5, [{ templateItemId: 2 }], 12),
     ).resolves.toEqual({ count: 1 });
 
-    expect(createMany).toHaveBeenCalledOnce();
+    expect(transactionCreateMany).toHaveBeenCalledOnce();
   });
 
   it('allows null for an optional NUMBER item', async () => {
@@ -765,13 +786,13 @@ describe('ChecklistsService access control', () => {
     findTemplateItems.mockResolvedValue([
       { id: 2, type: ItemType.NUMBER, required: false },
     ]);
-    createMany.mockResolvedValue({ count: 1 });
+    transactionCreateMany.mockResolvedValue({ count: 1 });
 
     await expect(
       service.addValues(5, [{ templateItemId: 2, numberValue: null }], 12),
     ).resolves.toEqual({ count: 1 });
 
-    expect(createMany).toHaveBeenCalledWith({
+    expect(transactionCreateMany).toHaveBeenCalledWith({
       data: [
         expect.objectContaining({
           templateItemId: 2,
@@ -786,13 +807,13 @@ describe('ChecklistsService access control', () => {
     findTemplateItems.mockResolvedValue([
       { id: 2, type: ItemType.PLAN_CHECK, required: false },
     ]);
-    createMany.mockResolvedValue({ count: 1 });
+    transactionCreateMany.mockResolvedValue({ count: 1 });
 
     await expect(
       service.addValues(5, [{ templateItemId: 2, done: null }], 12),
     ).resolves.toEqual({ count: 1 });
 
-    expect(createMany).toHaveBeenCalledWith({
+    expect(transactionCreateMany).toHaveBeenCalledWith({
       data: [
         expect.objectContaining({
           templateItemId: 2,
@@ -820,7 +841,7 @@ describe('ChecklistsService access control', () => {
       ),
     ).rejects.toBeInstanceOf(BadRequestException);
 
-    expect(createMany).not.toHaveBeenCalled();
+    expect(transactionCreateMany).not.toHaveBeenCalled();
   });
 
   it('adds values for an administrator when template references are valid', async () => {
@@ -829,23 +850,29 @@ describe('ChecklistsService access control', () => {
     findTemplateItems.mockResolvedValue([
       { id: 2, type: ItemType.NUMBER, required: true },
     ]);
-    createMany.mockResolvedValue({ count: 1 });
+    transactionCreateMany.mockResolvedValue({ count: 1 });
 
     await expect(
       service.addValues(5, [{ templateItemId: 2, numberValue: 30 }], 1),
     ).resolves.toEqual({ count: 1 });
 
-    expect(createMany).toHaveBeenCalledOnce();
+    expect(transactionCreateMany).toHaveBeenCalledOnce();
   });
 
   it('accepts an empty values array for an accessible checklist', async () => {
     findFirst.mockResolvedValue(makeChecklist());
-    createMany.mockResolvedValue({ count: 0 });
 
     await expect(service.addValues(5, [], 12)).resolves.toEqual({ count: 0 });
 
     expect(findTemplateItems).not.toHaveBeenCalled();
-    expect(createMany).toHaveBeenCalledWith({ data: [] });
+    expect(transaction).toHaveBeenCalledOnce();
+    expect(checklistValueDeleteMany).toHaveBeenCalledWith({
+      where: { checklistId: 5 },
+    });
+    expect(transactionCreateMany).not.toHaveBeenCalled();
+    expect(checkValue).not.toHaveBeenCalled();
+    expect(issueCreate).not.toHaveBeenCalled();
+    expect(notificationCreate).not.toHaveBeenCalled();
   });
 
   it('validates and saves multiple valid values in one batch', async () => {
@@ -854,7 +881,7 @@ describe('ChecklistsService access control', () => {
       { id: 2, type: ItemType.NUMBER, required: true },
       { id: 3, type: ItemType.PLAN_CHECK, required: true },
     ]);
-    createMany.mockResolvedValue({ count: 2 });
+    transactionCreateMany.mockResolvedValue({ count: 2 });
     const values = [
       { templateItemId: 2, numberValue: 0 },
       { templateItemId: 3, done: false, failReason: 'Blocked' },
@@ -869,8 +896,8 @@ describe('ChecklistsService access control', () => {
         where: expect.objectContaining({ id: { in: [2, 3] } }),
       }),
     );
-    expect(createMany).toHaveBeenCalledOnce();
-    expect(createMany).toHaveBeenCalledWith({
+    expect(transactionCreateMany).toHaveBeenCalledOnce();
+    expect(transactionCreateMany).toHaveBeenCalledWith({
       data: [
         {
           checklistId: 5,

@@ -190,14 +190,20 @@ export class ChecklistsService {
       checklist.departmentId,
       values,
     );
-    return this.prisma.checklistValue.createMany({
-      data: values.map((value) => ({
-        checklistId,
-        templateItemId: value.templateItemId,
-        numberValue: value.numberValue,
-        done: value.done,
-        failReason: value.failReason?.trim() ?? '',
-      })),
+    return this.prisma.$transaction(async (tx) => {
+      await tx.checklistValue.deleteMany({ where: { checklistId } });
+      if (values.length === 0) {
+        return { count: 0 };
+      }
+      return tx.checklistValue.createMany({
+        data: values.map((value) => ({
+          checklistId,
+          templateItemId: value.templateItemId,
+          numberValue: value.numberValue,
+          done: value.done,
+          failReason: value.failReason?.trim() ?? '',
+        })),
+      });
     });
   }
 

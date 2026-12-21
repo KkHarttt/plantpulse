@@ -93,6 +93,7 @@ describe('ChecklistsController HTTP values validation', () => {
   const findChecklist = vi.fn();
   const findTemplateItems = vi.fn();
   const createMany = vi.fn();
+  const deleteMany = vi.fn();
   const submitChecklist = vi.fn();
   const checklistScope = vi.fn();
   const templateItems = new Map([
@@ -102,7 +103,18 @@ describe('ChecklistsController HTTP values validation', () => {
   const prisma = {
     checklist: { findFirst: findChecklist },
     templateItem: { findMany: findTemplateItems },
-    checklistValue: { createMany },
+    checklistValue: { createMany, deleteMany },
+    $transaction: vi.fn(
+      (callback: (tx: {
+        checklistValue: {
+          createMany: typeof createMany;
+          deleteMany: typeof deleteMany;
+        };
+      }) => Promise<unknown>) =>
+        callback({
+          checklistValue: { createMany, deleteMany },
+        }),
+    ),
   } as unknown as PrismaService;
   const accessService = { checklistScope } as unknown as AccessService;
   const normCheckService = {} as NormCheckService;
@@ -148,6 +160,7 @@ describe('ChecklistsController HTTP values validation', () => {
           }),
       );
     createMany.mockReset().mockResolvedValue({ count: 1 });
+    deleteMany.mockReset().mockResolvedValue({ count: 0 });
     checklistScope.mockReset().mockResolvedValue({ userId: 12 });
     createChecklist.mockReset().mockResolvedValue({ id: 5 });
     submitChecklist.mockReset().mockResolvedValue({ checklist: { id: 5 } });
@@ -260,12 +273,11 @@ describe('ChecklistsController HTTP values validation', () => {
   });
 
   it('accepts an empty values array and forwards it to the service', async () => {
-    createMany.mockResolvedValue({ count: 0 });
-
     await postValues([]).expect(201);
 
     expect(addValues).toHaveBeenCalledWith(5, [], 12);
-    expect(createMany).toHaveBeenCalledWith({ data: [] });
+    expect(deleteMany).toHaveBeenCalledWith({ where: { checklistId: 5 } });
+    expect(createMany).not.toHaveBeenCalled();
   });
 
   it('rejects an invalid item even when another item is valid', async () => {
